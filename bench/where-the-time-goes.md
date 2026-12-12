@@ -633,8 +633,14 @@ HUNL SRP's GPU share over 15 iterations (`WSOLVER_GPU_PROFILE=1`, idle machine):
 (-22%): `update_values` 1.02 -> 0.70, `river_betting_round` 1.39 -> 1.12, `river_call_fold2` 0.75 -> 0.59,
 `propagate_reach` 0.39 -> 0.31, `terminal2` 0.33 -> 0.27 s. The SRP solve to 0.3% on CPU and GPU: 53.3 /
 52.6 s -> 46.8 / 46.1 s (229 iterations each, the same exploitability); 3BP on the GPU alone 5.5 -> 4.9 s
-(on CPU and GPU unchanged at 3.56 s: its CPU half sets the pace). The same pattern is in postflop.metal; not
-measured there.
+(on CPU and GPU unchanged at 3.56 s: its CPU half sets the pace).
+
+**Ruled out on Metal: the same selects in postflop.metal.** Its kernels copy the node the same way
+(`TraversalNode n = nodes[i]`, then `n.reach_offset[q.p]`, `n.win[q.p]`, ...). With the ten such reads made
+`PICK` selects, on the M1 Ultra's 64-core GPU (`v4_metal`, to 0.3% of pot, the same iterations and
+exploitability, another solver on the CPU): HUNL 3BP Medium 7.70 / 7.26 / 6.93 / 6.90 s before, 8.53 / 7.38 /
+6.83 / 7.19 s after; HUNL SRP Medium 40.06 against 40.41 s. Apple's compiler keeps the copy's fields where
+they are read; nothing to gain.
 
 ## Smart trees: simplifying the turn, and pruning rare lines (#650, #652, #657)
 
@@ -672,6 +678,10 @@ HUNL 3BP (684K nodes on Medium, 7.0 s, 0.84 points): Strong 427K, 4.0 s, 2.50 po
   rough iterations (30 were fine), prune a common line's turn (6.6 points). 0.5% keeps a margin of 2-4x.
 - **The rough solve** (15 CPU iterations of the Smart tree, inside build_tree) is ~7.5 s of SRP's 60.5;
   a tree under a million nodes skips it (3BP: 7.0 against 7.1 s with it). Running it on the GPU: #654.
+  On the GPU (#654) the threshold still holds. M1 Ultra, `v4_metal`, to 0.3% of pot, build and solve, five runs
+  each alternating: HUNL 3BP Medium (684K nodes) 6.70-8.20 s, median 6.94, against 7.15-7.67 s, median 7.35, with
+  `prune_rare_any_size` (641K nodes, ~1 s of rough solve and rebuild, the same 125 iterations); HUNL 4BP
+  (301K, nothing pruned) 1.58-1.73 against 2.05-2.14 s.
   It reads the average strategy at flop and turn decisions only, and strategy sums never feed the regrets,
   so since #683 it leaves the river's sums alone (`Solver::sums_above_river`): every turn line's share is
   the same to the last bit. M4 (10 threads), HUNL SRP Medium: 12.1 -> 10.4 s on Ks7d2c and AhKd3c (2.9M
