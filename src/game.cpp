@@ -182,9 +182,22 @@ void GameTree::compute_flop_compat() {
         }
       }
     }
-    flop_compat[p].assign(compat.begin(), compat.end());
-    flop_card[p].assign(card.begin(), card.end());
-    flop_pair[p].assign(pair.begin(), pair.end());
+    // Keep the four individual float roundings of the original walk.
+    // The runout counts above are temporary. Store only the final pair weights.
+    const int o = 1 - p;
+    const int blocks = (num_hands(p) + kFlopBlock - 1) / kFlopBlock;
+    flop_compat[p].assign(size_t(blocks) * num_hands(o) * kFlopBlock, kBlockedPair);
+    for (int h = 0; h < num_hands(p); ++h) {
+      const uint64_t mask = combo_mask(hands[p][h]);
+      const double* cards = card.data() + size_t(h) * NUM_CARDS;
+      const double* pairs = pair.data() + size_t(h) * NUM_COMBOS;
+      for (int j = 0; j < num_hands(o); ++j) {
+        const int hand = hands[o][j];
+        if (mask & combo_mask(hand)) continue;
+        flop_compat[p][flop_index(p, h, j)] = float(compat[h]) - float(cards[hcard[o][0][j]]) -
+                                              float(cards[hcard[o][1][j]]) + float(pairs[hand]);
+      }
+    }
   }
   for (int p = 0; p < 2; ++p) flop_scale[p].clear();
   if (!cfg.zero_sum_subset) return;
@@ -204,25 +217,22 @@ void GameTree::compute_flop_compat() {
     double moved = 0;
     for (int p = 0; p < 2; ++p) {
       const int o = 1 - p;
-      const size_t H = hands[p].size(), Ho = hands[o].size();
-      for (size_t h = 0; h < H; ++h) {
-        const uint64_t hm = combo_mask(hands[p][h]);
-        const float* nch = flop_card[p].data() + h * NUM_CARDS;
-        const float* nph = flop_pair[p].data() + h * NUM_COMBOS;
-        double num = 0, den = 0;
-        for (size_t j = 0; j < Ho; ++j) {
-          const double r = init_reach[o][j];
-          if (r == 0 || (combo_mask(hands[o][j]) & hm)) continue;
-          num += r * scale[o][j] * (flop_compat[p][h] - nch[hcard[o][0][j]] - nch[hcard[o][1][j]] + nph[hands[o][j]]);
-          den += r;
+      const auto& reach = init_reach[o];
+      for (int first = 0; first < num_hands(p); first += kFlopBlock) {
+        const auto sums = flop_totals(p, first / kFlopBlock, reach.data(),
+                                      [&](int j) { return double(reach[j]) * scale[o][j]; });
+        const int count = std::min(kFlopBlock, num_hands(p) - first);
+        for (int i = 0; i < count; ++i) {
+          const int h = first + i;
+          const double num = sums.dealt[i], den = sums.total[i];
+          // Disconnected hands can require incompatible margins. Their factors
+          // then diverge in opposite directions even though the pair products
+          // stay finite. Bound both sides before they enter the float walk.
+          constexpr double eps = std::numeric_limits<float>::epsilon();
+          const double v = num > 0 ? std::clamp(den / num, eps, 1.0 / eps) : 1.0;
+          moved = std::max(moved, std::fabs(v - scale[p][h]) / v);
+          scale[p][h] = v;
         }
-        // Disconnected hands can require incompatible margins. Their factors
-        // then diverge in opposite directions even though the pair products
-        // stay finite. Bound both sides before they enter the float walk.
-        constexpr double eps = std::numeric_limits<float>::epsilon();
-        const double v = num > 0 ? std::clamp(den / num, eps, 1.0 / eps) : 1.0;
-        moved = std::max(moved, std::fabs(v - scale[p][h]) / v);
-        scale[p][h] = v;
       }
     }
     if (moved < 1e-9) break;  // the factors are kept as floats
@@ -645,8 +655,6 @@ bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
   allin_index_.clear();
   for (int p = 0; p < 2; ++p) {
     flop_compat[p].clear();
-    flop_card[p].clear();
-    flop_pair[p].clear();
     flop_scale[p].clear();
   }
   regrets.clear();

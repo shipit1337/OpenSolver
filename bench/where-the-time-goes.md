@@ -2540,3 +2540,38 @@ undealt dead money takes its place and an iteration costs 2% more than off. The 
   one. What a subset's strategy gives up on all flops is the table above.
 - The integration in #744 covers suit symmetry on a sparse subset and reads the dead money
   from each schematic. Saves with this deal use version 7 so an older solver refuses to change games.
+
+## Reusing the flop-deal weights (#748)
+
+The compatible weight N(h,j) for two private hands depends on the ranges and chosen flops.
+At each preflop exit the reaches change, but the board weights stay fixed. Compute N when building
+the tree and retain just those pair weights. A pair sharing a card contributes to neither sum.
+A legal pair for which the subset has no board contributes to total reach even though N is zero.
+
+The table holds 16 adjacent hands against each opposing hand. This lets the compiler work on
+independent hands together while keeping the additions for each hand in opponent order. The four
+terms of N still round individually to float. The default deal multiplies in float and the shared
+deal in double. The starting fit, default normalization and ante correction use the same loop.
+Groups of 4, 8, 16 and 32 took 1.260, 1.243, 1.229 and 1.345 seconds to target on the ten-flop
+ante case with ten threads, two runs each. The 32-hand runs varied most (1.240 and 1.449 s).
+
+Apple M4, 16 GB, against 23644c7. Means of two runs per build in ABBA order, reporting every five
+iterations. Times in seconds. Target time is the first qualifying report from `bench/run.py`.
+Wall includes startup, building and the final report. Each pair of builds gave the same EV,
+best-response and exploitability lines at every report.
+
+| Tree | Threads | Target (% pot) | Steps | Final gap (chips) | To target before → after | Wall before → after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| preflop_full, collapsed checkdowns | 1 | 0.1 | 25 | 0.011 | 0.304 → 0.234 | 1.292 → 1.220 |
+| preflop_full, collapsed checkdowns | 10 | 0.1 | 25 | 0.011 | 0.064 → 0.052 | 0.285 → 0.276 |
+| 10 flops, 1 bb ante | 1 | 0.2 | 90 | 0.453 | 10.553 → 6.935 | 10.858 → 7.166 |
+| 10 flops, 1 bb ante | 10 | 0.2 | 90 | 0.453 | 1.818 → 1.234 | 1.967 → 1.362 |
+| 50 flops, 1 bb ante | 10 | 0.2 | 95 | 0.494 | 6.312 → 5.693 | 6.653 → 6.012 |
+| 10 flops, no ante | 10 | 0.2 | 105 | 0.275 | 1.318 → 1.290 | 1.458 → 1.416 |
+
+The first two rows use `--trees preflop_full --pre-build 'set_collapse_checkdowns on'` with the
+default deal. The others use the UPI commands from `tools/preflop.py` for the indicated shipped
+subset and ante, otherwise default settings (100 bb, flop depth, shared deal). Send
+`set_threads N`, `add_all_flops`, `set_accuracy 0.002 fraction`, `set_info_freq 5`, `go` and the
+usual benchmark tail. With no ante, the shared deal already skips this part of the solve.
+Only the starting fit uses the new loop there. Preflop deals run on CPU on all platforms.

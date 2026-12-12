@@ -925,10 +925,7 @@ static bool flop_deal_adds_up() {
       for (int h = 0; h < g.num_hands(p); ++h)
         for (int j = 0; j < g.num_hands(1 - p); ++j) {
           if (combo_mask(g.hands[p][h]) & combo_mask(g.hands[1 - p][j])) continue;
-          const double n = static_cast<double>(g.flop_compat[p][h]) -
-                           g.flop_card[p][static_cast<size_t>(h) * NUM_CARDS + g.hcard[1 - p][0][j]] -
-                           g.flop_card[p][static_cast<size_t>(h) * NUM_CARDS + g.hcard[1 - p][1][j]] +
-                           g.flop_pair[p][static_cast<size_t>(h) * NUM_COMBOS + g.hands[1 - p][j]];
+          const double n = g.flop_compat[p][g.flop_index(p, h, j)];
           worst = std::max(worst, std::abs(n / want - 1));
           if (scaled) one = std::max(one, std::abs(n * g.flop_scale[p][h] * g.flop_scale[1 - p][j] - 1));  // no pair is scaled
         }
@@ -949,6 +946,52 @@ static bool flop_deal_adds_up() {
     }
   }
   return all;
+}
+
+// #748: compare the packed weights with the actual legal flops, and both
+// sums with a scalar walk in opponent order. Include zero reaches, blocked
+// pairs and the last partial block of each player's range.
+static bool check_flop_weights(const GameTree& g) {
+  double weight = 0;
+  for (const auto& f : g.cfg.subset) weight += f.weight;
+  const int width = GameTree::kFlopBlock;
+  for (int p = 0; p < 2; ++p) {
+    const int o = 1 - p;
+    std::vector<float> reach(g.num_hands(o));
+    for (int j = 0; j < g.num_hands(o); ++j) reach[j] = (j * 13 % 17) / 17.f;
+    for (int first = 0; first < g.num_hands(p); first += width) {
+      const auto scaled = [&](int j) { return double(reach[j]) * g.flop_scale[o][j]; };
+      const auto a = g.flop_totals(p, first / width, reach.data(), [&](int j) { return reach[j]; });
+      const auto b = g.flop_totals(p, first / width, reach.data(), scaled);
+      for (int i = 0; i < width && first + i < g.num_hands(p); ++i) {
+        const int h = first + i;
+        const auto hero = combo_mask(g.hands[p][h]);
+        double mass = 0, plain = 0, adjusted = 0;
+        for (int j = 0; j < g.num_hands(o); ++j) {
+          const auto opp = combo_mask(g.hands[o][j]);
+          const float n = g.flop_compat[p][g.flop_index(p, h, j)];
+          if (hero & opp) {
+            if (n != GameTree::kBlockedPair) return false;
+            continue;
+          }
+          double allowed = 0;
+          for (const auto& f : g.cfg.subset)
+            for (auto pm : g.perm_all) {
+              uint64_t board = 0;
+              for (int c : f.cards) board |= card_bit(PERM_CARD[pm][c]);
+              if (!(board & (hero | opp))) allowed += f.weight;
+            }
+          if (std::abs(n - allowed / (weight * g.perm_all.size())) > 2e-7) return false;
+          mass += reach[j];
+          plain += reach[j] * n;
+          adjusted += scaled(j) * n;
+        }
+        if (a.total[i] != mass || b.total[i] != mass || a.dealt[i] != plain ||
+            std::abs(b.dealt[i] - adjusted) > 1e-12 * (1 + std::abs(adjusted))) return false;
+      }
+    }
+  }
+  return true;
 }
 
 // #513: a subset of the flops. A pair of hands is dealt the flops that hold none of its four cards, and off
@@ -1016,6 +1059,7 @@ static bool flop_subset_one_weight() {
       cfg.zero_sum_subset = true;
       GameTree g;
       if (!g.build(cfg, err)) { std::printf("build: %s\n", err.c_str()); return false; }
+      if (dead == 0 && !check_flop_weights(g)) return false;
       // the factors: one weight a pair, uneven as the subset is, and every hand's weights against the
       // opponent's range add up to its share of the range; hands a suit symmetry exchanges have one factor
       double share = 0, least = 1e30, most = 0;
@@ -1025,10 +1069,7 @@ static bool flop_subset_one_weight() {
           double dealt = 0, met = 0;
           for (int j = 0; j < g.num_hands(1 - p); ++j) {
             if (combo_mask(g.hands[p][h]) & combo_mask(g.hands[1 - p][j])) continue;
-            const double n = static_cast<double>(g.flop_compat[p][h]) -
-                             g.flop_card[p][static_cast<size_t>(h) * NUM_CARDS + g.hcard[1 - p][0][j]] -
-                             g.flop_card[p][static_cast<size_t>(h) * NUM_CARDS + g.hcard[1 - p][1][j]] +
-                             g.flop_pair[p][static_cast<size_t>(h) * NUM_COMBOS + g.hands[1 - p][j]];
+            const double n = g.flop_compat[p][g.flop_index(p, h, j)];
             const double w = n * g.flop_scale[p][h] * g.flop_scale[1 - p][j];
             if (g.init_reach[1 - p][j] > 0 && g.init_reach[p][h] > 0) least = std::min(least, w), most = std::max(most, w);
             dealt += g.init_reach[1 - p][j] * w;
@@ -1150,6 +1191,7 @@ static bool flop_subset_one_weight() {
         }
         GameTree disconnected;
         if (!disconnected.build(cfg, err)) return false;
+        if (!check_flop_weights(disconnected)) return false;
         Solver disjoint(disconnected);
         disjoint.iterate(1);
         const auto stats = disjoint.root_stats();

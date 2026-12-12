@@ -499,9 +499,36 @@ class GameTree {
   double river_showdowns_per_root() const;
   std::vector<std::unique_ptr<ActionNode>> schematic_roots;  // owned postflop trees (preflop mode)
   std::vector<uint8_t> perm_all;  // suit permutations valid for both ranges (flop-deal symmetrization)
-  std::vector<float> flop_compat[2];  // per hand: compatible share of the subset flop weight
-  std::vector<float> flop_card[2];    // [hand * 52 + card]: compatible weight of variants with that card
-  std::vector<float> flop_pair[2];    // [hand * 1326 + combo]: compatible weight of variants with both cards
+  // N(h,j) for each preflop pair, in blocks of adjacent hands h against each opponent j.
+  // A shared card excludes the pair entirely. Zero is different: the pair is legal but a
+  // sparse subset has no possible flop for it, so it still counts toward the total reach.
+  static constexpr float kBlockedPair = -1.f;
+  static constexpr int kFlopBlock = 16;
+  std::vector<float> flop_compat[2];
+  size_t flop_index(int p, int h, int j) const {
+    return (size_t(h / kFlopBlock) * num_hands(1 - p) + j) * kFlopBlock + h % kFlopBlock;
+  }
+  struct FlopTotals {
+    double total[kFlopBlock]{}, dealt[kFlopBlock]{};
+  };
+  // Accumulate independent hands side by side in the original opponent order.
+  // Weight returns float for the default deal and double for the scaled deal.
+  template <class Weight>
+  FlopTotals flop_totals(int p, int block, const float* reach, Weight weight) const {
+    FlopTotals result;
+    const int n = num_hands(1 - p);
+    const float* row = flop_compat[p].data() + size_t(block) * n * kFlopBlock;
+    for (int j = 0; j < n; ++j, row += kFlopBlock) {
+      if (reach[j] == 0.f) continue;
+      const auto w = weight(j);
+      for (int i = 0; i < kFlopBlock; ++i) {
+        const bool blocked = row[i] == kBlockedPair;
+        result.total[i] += blocked ? 0.f : reach[j];
+        result.dealt[i] += w * (blocked ? 0.f : row[i]);
+      }
+    }
+    return result;
+  }
   // Per hand, with cfg.zero_sum_subset (empty without): the factor that, with the opponent's, makes the
   // pair (h, o) one weight for both players: flop_scale[p][h] * N(h,o) * flop_scale[1-p][o] (#513).
   // Solver::flop_deal multiplies the opponent's reach by its factors going in and the hand's value by
