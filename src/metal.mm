@@ -100,8 +100,8 @@ struct Metal {
     if (!buffer) throw std::bad_alloc();
     return buffer;
   }
-  id<MTLCommandBuffer> command() {
-    auto cmd = [queue commandBuffer];
+  id<MTLCommandBuffer> command(id<MTLCommandQueue> owner = nil) {
+    auto cmd = [(owner ?: queue) commandBuffer];
     if (!cmd) throw std::bad_alloc();
     return cmd;
   }
@@ -218,6 +218,56 @@ struct MetalRows {
   }
 };
 
+// On a tight float32 resume the strategy buffer is both input and output.
+// Store the exact nonzero words before a write, so even a failure between
+// player passes leaves the last committed iteration available to the CPU.
+struct SumCheckpoint {
+  id<MTLComputePipelineState> pipeline;
+  id<MTLBuffer> masks, offsets, literals, used;
+  uint32_t count = 0, capacity = 0;
+
+  static size_t groups(size_t words) { return (words + 1023) / 1024; }
+  static size_t directory_bytes(size_t words) { return (33 * groups(words) + 1) * sizeof(uint32_t); }
+
+  void allocate(Metal& m, size_t words, size_t budget) {
+    count = uint32_t(words);
+    capacity = uint32_t((budget - directory_bytes(words)) / sizeof(uint32_t));
+    pipeline = m.pipeline(@"checkpoint_sums");
+    masks = m.buffer(32 * groups(words) * sizeof(uint32_t));
+    offsets = m.buffer(groups(words) * sizeof(uint32_t));
+    literals = m.buffer(size_t(capacity) * sizeof(uint32_t));
+    used = m.buffer(sizeof(uint32_t));
+  }
+
+  void capture(Metal& m, id<MTLCommandQueue> queue, id<MTLBuffer> source) {
+    *static_cast<uint32_t*>(used.contents) = 0;
+    auto cmd = m.command(queue);
+    auto enc = m.encoder(cmd);
+    [enc setComputePipelineState:pipeline];
+    id<MTLBuffer> buffers[] = {source, masks, offsets, literals, used};
+    for (unsigned i = 0; i < 5; ++i) [enc setBuffer:buffers[i] offset:0 atIndex:i];
+    const uint32_t limits[] = {count, capacity};
+    [enc setBytes:limits length:sizeof(limits) atIndex:5];
+    [enc dispatchThreadgroups:MTLSizeMake(groups(count), 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    [enc endEncoding];
+    m.finish(cmd);
+    if (*static_cast<uint32_t*>(used.contents) > capacity) throw std::bad_alloc();
+  }
+
+  void restore(float* sums) const {
+    const auto* bits = static_cast<const uint32_t*>(masks.contents);
+    const auto* positions = static_cast<const uint32_t*>(offsets.contents);
+    const auto* words = static_cast<const uint32_t*>(literals.contents);
+    std::fill_n(sums, count, 0.0f);
+    for (size_t g = 0; g < groups(count); ++g) {
+      uint32_t pos = positions[g];
+      for (unsigned k = 0; k < 32; ++k)
+        for (uint32_t mask = bits[g * 32 + k]; mask; mask &= mask - 1)
+          sums[g * 1024 + k * 32 + std::countr_zero(mask)] = std::bit_cast<float>(words[pos++]);
+    }
+  }
+};
+
 struct BoardTables {
   vector<BoardPrefixes> boards;
   vector<PrefixEntry> indices;
@@ -313,7 +363,10 @@ class PostflopSolve final : public MetalSolve {
       allins, wide_rounds, bet_checks, two_bets, wide_two_bets, lead_checks, wide_lead_checks;
   id<MTLBuffer> nodes, node_ids, r[2], v, cards, iso, perms[2], boards[2], indices[2], heroes[2], rounds;
   id<MTLBuffer> equity[2], equity_tables, allin_batches, bet_check_nodes, two_bet_nodes, lead_check_nodes;
+  // A queue can retain the previous solve's workspace beyond its last command.
+  id<MTLCommandQueue> queue;
   MetalRows regrets, strategy_sums;
+  SumCheckpoint checkpoint;
   bool compact_regrets = false, regrets_current_on_cpu = true;
   bool compact_sums = false, sums_current_on_cpu = true;
   void publish_sums(GameTree& g) {
@@ -380,7 +433,7 @@ class PostflopSolve final : public MetalSolve {
     if (n) memcpy(b.contents, x.data(), n);
     return b;
   }
-  void check_workspace(const GameTree& g, uint64_t available, uint64_t value_rows, uint64_t reach_floats,
+  void check_workspace(GameTree& g, bool allow_checkpoint, uint64_t available, uint64_t value_rows, uint64_t reach_floats,
                        uint64_t mappings, uint64_t round_storage, uint64_t batches, uint64_t equity_bytes) {
     const size_t N = g.nodes.size();
     uint64_t hands = g.num_hands(0) + g.num_hands(1);
@@ -396,16 +449,32 @@ class PostflopSolve final : public MetalSolve {
     if (mappings > UINT32_MAX || (g.showdowns.size() + 1) * (3 * stride + 53) > UINT32_MAX)
       throw std::runtime_error("tree exceeds Metal board index limits");
     const uint64_t limit = m.dev.recommendedMaxWorkingSetSize;
-    if (peak > available || peak > limit)
-      throw std::runtime_error("Metal workspace exceeds available memory");
     workspace_peak = peak;
+    if (peak > available || peak > limit) {
+      // Sharing published sums removes one allocation but still binds it on
+      // the GPU. Respect both the free-memory and device working-set limits.
+      const uint64_t reduced = peak - state_bytes;
+      if (!allow_checkpoint || !state_bytes || !g.iterations || available <= reduced || limit <= peak)
+        throw std::runtime_error("Metal workspace exceeds available memory");
+      const uint64_t budget = std::min(available - reduced, limit - peak);
+      if (budget < SumCheckpoint::directory_bytes(g.storage_floats) + sizeof(uint32_t))
+        throw std::runtime_error("Metal workspace exceeds available memory");
+      strategy_sums.input = strategy_sums.output = MetalRows::shared(m, g.strat);
+      if (!strategy_sums.input) throw std::runtime_error("Metal cannot share the published strategy storage");
+      checkpoint.allocate(m, g.strat.size(), budget);
+      stage_regrets = peak + budget + state_bytes > limit;
+      return;
+    }
     // Zero-copy rows also bind the published CPU arrays for the duration of each command.
     stage_sums = peak + 2 * state_bytes > limit;
     stage_regrets = peak + state_bytes > limit;
   }
   // roots: the whole tree, or a hybrid solve's turn subtrees (MetalSubtrees, #589), whose rows are the tree's
   // own: bound in place by their owner, so no state is allocated or counted here.
-  explicit PostflopSolve(GameTree& g, uint64_t available, const vector<std::pair<unsigned, unsigned>>* roots = nullptr) {
+  explicit PostflopSolve(GameTree& g, uint64_t available, const vector<std::pair<unsigned, unsigned>>* roots = nullptr,
+                         bool allow_checkpoint = false) {
+    queue = roots ? m.queue : [m.dev newCommandQueue];
+    if (!queue) throw std::bad_alloc();
     stride = (std::max(g.num_hands(0), g.num_hands(1)) + 31) & ~size_t(31);
     state_bytes = roots ? 0 : g.storage_floats * sizeof(float);
     const size_t pairs = size_t(g.num_hands(0)) * g.num_hands(1);
@@ -426,7 +495,7 @@ class PostflopSolve final : public MetalSolve {
     }
     const size_t equity_bytes = 2 * table_words * sizeof(int16_t) + tables.size() * sizeof(AllinTable);
     pack_hands(g);  // first: its boards' prefix slots size the fused river passes (pack_nodes)
-    pack_nodes(g, available, equity_bytes, roots);
+    pack_nodes(g, allow_checkpoint, available, equity_bytes, roots);
     if (!levels.empty()) {
       propagate_reach = m.pipeline(@"propagate_reach", true);
       update_values = m.pipeline(@"update_values", true);
@@ -636,7 +705,7 @@ class PostflopSolve final : public MetalSolve {
 
   // roots (a hybrid solve, #589, as gpu_pack.hpp's for #582): the turn subtrees at these nodes, each dealt the
   // card beside it; root j's reaches are rows j of each player's reach buffer and its values row j of the values.
-  void pack_nodes(const GameTree& g, uint64_t available, uint64_t equity_bytes,
+  void pack_nodes(GameTree& g, bool allow_checkpoint, uint64_t available, uint64_t equity_bytes,
                   const vector<std::pair<unsigned, unsigned>>* roots = nullptr) {
     const size_t N = g.nodes.size();
     vector<TraversalNode> packed_nodes(N);
@@ -847,7 +916,7 @@ class PostflopSolve final : public MetalSolve {
     // every value row and reach the kernels index (value_row * stride + h, reach_offset + h) in 32 bits
     if (uint64_t(value_rows) * stride > index_limit() || std::max(reach_floats[0], reach_floats[1]) > index_limit())
       throw std::runtime_error("tree exceeds Metal index limits");
-    check_workspace(g, available, value_rows, size_t(reach_floats[0]) + reach_floats[1], deals_by_node.size(),
+    check_workspace(g, allow_checkpoint, available, value_rows, size_t(reach_floats[0]) + reach_floats[1], deals_by_node.size(),
                     round_storage, batches.size(), equity_bytes);
     for (int p = 0; p < 2; ++p) {
       r[p] = m.buffer(size_t(reach_floats[p]) * sizeof(float));
@@ -1048,14 +1117,14 @@ class PostflopSolve final : public MetalSolve {
         auto* destination = static_cast<uint16_t*>(strategy_sums.input.contents);
         transfer_state(g.strat.data(), destination, g.strat.size(), [](float value) { return fp16_sum_word(value); });
       }
-    } else {
+    } else if (!checkpoint.count) {
       strategy_sums.prepare(g.strat, upload_sums);
     }
     if (upload_regrets) seed_forced_rows(g, regrets, compact_regrets ? sizeof(uint16_t) : sizeof(float));
     if (upload_sums) seed_forced_rows(g, strategy_sums, compact_sums ? sizeof(uint16_t) : sizeof(float));
     auto disc = [](double z) { return float(z / (1 + z)); };
     @autoreleasepool {
-      auto cmd = m.command();
+      auto cmd = m.command(queue);
       const bool symmetrize = t % 4 == 0 && g.perm_all.size() > 1;
       for (unsigned phase = 0; phase < 2; ++phase) {
         unsigned p = phase ^ s.whole_tree_first_player();
@@ -1087,7 +1156,7 @@ class PostflopSolve final : public MetalSolve {
           [enc endEncoding];
           m.finish(cmd);
           for (NSUInteger i = 0; i < plan.count; ++i) {
-            auto one = m.command();
+            auto one = m.command(queue);
             auto e = m.encoder(one);
             [e useResources:read count:sizeof(read) / sizeof(read[0]) usage:MTLResourceUsageRead];
             [e useResources:write count:sizeof(write) / sizeof(write[0]) usage:MTLResourceUsageRead | MTLResourceUsageWrite];
@@ -1098,7 +1167,7 @@ class PostflopSolve final : public MetalSolve {
             entry.first += one.GPUEndTime - one.GPUStartTime;
             ++entry.second;
           }
-          cmd = m.command();
+          cmd = m.command(queue);
         } else {
           [enc executeCommandsInBuffer:plan.commands withRange:NSMakeRange(0, plan.count)];
           [enc endEncoding];
@@ -1106,7 +1175,7 @@ class PostflopSolve final : public MetalSolve {
         if (phase == 0 && symmetrize) {
           m.finish(cmd);
           symmetrize_output(s, p);
-          cmd = m.command();
+          cmd = m.command(queue);
         }
       }
       [cmd commit];
@@ -1126,6 +1195,8 @@ class PostflopSolve final : public MetalSolve {
 
   RootStats evaluate_and_prepare(GameTree& g, Solver& s, int next) override {
     @autoreleasepool {
+      // A speculative step would overwrite the sums being evaluated.
+      if (checkpoint.count) return s.root_stats();
       const uint16_t* committed = nullptr;
       const uint16_t* committed_sums = nullptr;
       if (compact_regrets == s.uses_bfloat_regrets(next) && compact_sums == s.uses_fp16_sums(next)) {
@@ -1151,8 +1222,16 @@ class PostflopSolve final : public MetalSolve {
   void iterate(GameTree& g, Solver& s, int t, bool refresh_reach) override {
     if (refresh_reach || prepared_iteration != t) {
       @autoreleasepool {
-        auto cmd = submit(g, s, t, refresh_reach);
-        finish_iteration(cmd, g, s, t);
+        const bool save = checkpoint.count && (s.strategy_average_step(t).weight != 0.f ||
+                                               (t % 4 == 0 && g.perm_all.size() > 1));
+        if (save) checkpoint.capture(m, queue, strategy_sums.input);
+        try {
+          auto cmd = submit(g, s, t, refresh_reach);
+          finish_iteration(cmd, g, s, t);
+        } catch (...) {
+          if (save) checkpoint.restore(g.strat.data());
+          throw;
+        }
       }
     }
     prepared_iteration = 0;
@@ -1169,7 +1248,7 @@ class PostflopSolve final : public MetalSolve {
         strategy_sums.slot ^= 1;
       }
       sums_current_on_cpu = false;
-    } else if (write_sums) {
+    } else if (write_sums && !checkpoint.count) {
       strategy_sums.publish(g.strat);
     }
   }
@@ -1874,9 +1953,9 @@ bool metal_available() {
   }
 }
 
-std::unique_ptr<MetalSolve> make_metal_solve(GameTree& tree, uint64_t available) {
+std::unique_ptr<MetalSolve> make_metal_solve(GameTree& tree, uint64_t available, bool allow_checkpoint) {
   @autoreleasepool {
-    return std::make_unique<PostflopSolve>(tree, available);
+    return std::make_unique<PostflopSolve>(tree, available, nullptr, allow_checkpoint);
   }
 }
 std::unique_ptr<SubtreeDevice> make_gpu_subtrees(GameTree& tree, uint64_t available, double share, bool river_sums) {

@@ -3181,6 +3181,57 @@ def check_wide_ranges_gpu(exe):
         u.close()
 
 
+def check_metal_resume_memory(exe):
+    setup = ["set_threads 1", "small_strats off", "set_algorithm auto", "set_accuracy 0", "set_info_freq 100",
+             "set_outcome_tables fast", "set_board Ah3cQd", "set_range OOP KK,JJ,87s,AKs",
+             "set_range IP QQ,TT,AQs,KQs", "set_pot 0 0 100", "set_eff_stack 300", "set_isomorphism 1 1",
+             "add_line 0 30 90", "add_line 0 0 30", "add_line 0 0 0 35 110", "add_line 0 0 0 0 10",
+             "add_line 0 0 0 0 30", "add_line 0 0 0 0 65", "add_line 0 0 0 0 0 50 120", "build_tree smart_rivers"]
+
+    def resume(steps, free_mb, algorithm, threads=1, refuse=False):
+        env = dict(os.environ, WSOLVER_FREE_MB=str(free_mb))
+        env.pop("WSOLVER_HYBRID", None)
+        env.pop("WSOLVER_HYBRID_FLOAT_REFUSED", None)
+        if refuse:
+            env["WSOLVER_HYBRID_FLOAT_REFUSED"] = "1"
+        commands = [*setup, f"go {steps} steps", "wait_for_solver", f"set_threads {threads}",
+                    "set_algorithm " + algorithm,
+                    "set_info_freq 1", "go 4 steps", "wait_for_solver", "echo RESUMED", "show_iters",
+                    "show_strategy r:0:c", "show_strategy r:0:c:c:7d:c", "calc_results", "exit"]
+        out = subprocess.run([exe], input="\n".join(commands) + "\n", text=True, capture_output=True,
+                             env=env, check=True, timeout=120).stdout
+        before, marker, snapshot = out.partition("RESUMED\n")
+        assert marker and "ERROR" not in out and snapshot.startswith(str(steps + 4) + "\n"), out
+        return [line for line in before.splitlines() if line.startswith("SOLVER: device")], snapshot
+
+    gpu = "SOLVER: device gpu"
+    hybrid = "SOLVER: device hybrid"
+    # 28 MiB fits the workspace and a sparse checkpoint, but not a dense copy.
+    regular, expected = resume(48, 1024, "v4_metal")
+    compact, actual = resume(48, 28, "v4_metal")
+    check(regular == [gpu], "the reference continuation uses Metal")
+    # Small trees use calloc. Some allocators (including ASan's) cannot
+    # share this block with Metal. Check both fallback paths in that case.
+    if len(compact) == 1 and "Metal cannot share the published strategy storage" in compact[0]:
+        _, ref = resume(48, 1024, "v4_hybrid")
+        check(compact[0].startswith(hybrid) and actual == ref, "unshareable sums resume exactly on both devices")
+        fallback, actual = resume(48, 28, "v4_metal", threads=4, refuse=True)
+        _, ref = resume(48, 1024, "auto", threads=4)
+        check(len(fallback) == 1 and fallback[0].startswith("SOLVER: device cpu") and actual == ref,
+              "unshareable sums with a refused hybrid resume exactly on CPU")
+        return
+    check(compact == [gpu] and actual == expected,
+          f"the sparse checkpoint matches ordinary Metal at the flop, turn and root ({compact})")
+    both, _ = resume(48, 28, "v4_metal", threads=4)
+    check(len(both) == 1 and both[0].startswith(hybrid), f"the multithreaded fallback still uses both devices ({both})")
+    retry, actual = resume(48, 28, "v4_metal", threads=4, refuse=True)
+    check(retry == [gpu] and actual == expected, f"a refused hybrid retries the sparse checkpoint ({retry})")
+    _, expected = resume(1, 1024, "auto")
+    fallback, actual = resume(1, 28, "v4_metal")
+    check(fallback == [gpu, "SOLVER: device cpu (GPU ran out of memory)"] and actual == expected,
+          f"an overflowing checkpoint resumes exactly on CPU ({fallback})")
+
+
 def check_solve_device(exe):
     u = Upi(exe)
     try:
@@ -3216,6 +3267,8 @@ def check_solve_device(exe):
         # Metal is the default where it is; a discrete GPU (CUDA, OpenCL) is chosen explicitly
         settings = [line.strip() for line in u.cmd("show_settings").splitlines()]
         gpu_default = "algorithm:v4_metal" in settings or "algorithm:v4_gpu" in settings
+        if "algorithm:v4_metal" in settings:
+            check_metal_resume_memory(exe)
         gpu = run() if gpu_default else run("v4_gpu")
         check(["SOLVER: device gpu"] in u.solver_msgs,
               "a fresh postflop solve runs on the GPU" + (" by default" if gpu_default else ""))

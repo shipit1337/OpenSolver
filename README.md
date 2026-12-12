@@ -1143,7 +1143,16 @@ the algorithm's first name, is still accepted.
   flop tree it cannot take, which goes to both (HUNL SRP Medium on a 16 GB M4: 177 s on the CPU -> 59 s), and
   `show_settings` reports `v4_metal`
   either way. The default keeps the share at three quarters, not timed, so the same tree solves to the same
-  result every time: the share changes the rounding (#631). On an M1 Ultra (20 threads, 64-core GPU), the viewer's Smart trees to 0.3% of pot (2026-11-27;
+  result every time: the share changes the rounding (#631).
+
+  On a Mac, a resumed float32 GPU solve short of memory can reuse the strategy array and keep
+  a sparse backup for recovery. For flop trees with multiple CPU threads the solver tries the hybrid
+  first if the ordinary GPU workspace does not fit. With one thread it tries the backup first.
+  On the M4, resuming a HUNL 3-bet pot from 0.3% to 0.2% under a 3,150 MiB budget took 4.89 s
+  with the backup versus 7.03 s on both devices with one CPU thread. With ten threads the hybrid
+  won at 3.24 s (#746).
+
+  On an M1 Ultra (20 threads, 64-core GPU), the viewer's Smart trees to 0.3% of pot (2026-11-27;
   memory is the peak footprint):
 
   | tree | CPU | GPU | CPU and GPU |

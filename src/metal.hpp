@@ -21,12 +21,12 @@ class MetalSolve {
 
 #if defined(__APPLE__) && defined(__aarch64__)
 bool metal_available();
-std::unique_ptr<MetalSolve> make_metal_solve(GameTree& tree, uint64_t available);
+std::unique_ptr<MetalSolve> make_metal_solve(GameTree& tree, uint64_t available, bool allow_checkpoint = false);
 void metal_flop_table(const GameTree& tree, AllinRunouts& runouts,
                       const std::vector<std::array<uint32_t, 4>>& boards);
 #else
 inline bool metal_available() { return false; }
-inline std::unique_ptr<MetalSolve> make_metal_solve(GameTree&, uint64_t) { return {}; }
+inline std::unique_ptr<MetalSolve> make_metal_solve(GameTree&, uint64_t, bool = false) { return {}; }
 inline void metal_flop_table(const GameTree&, AllinRunouts&, const std::vector<std::array<uint32_t, 4>>&) {}
 #endif
 }  // namespace pio

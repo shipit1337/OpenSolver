@@ -564,6 +564,19 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
     }
     return why;
   };
+  bool retry_checkpoint = false;
+  auto start_gpu = [&](bool checkpoint) -> std::string {
+    try {
+      const uint64_t available = available_memory_bytes() * 9 / 10;
+      metal = checkpoint ? make_metal_solve(*tree_, available, true) : make_gpu_solve(*tree_, available);
+      pause_requests_.sync_regrets = [&] { metal->publish_for_cpu(*tree_); };
+      metal_payoff_version = tree_->payoff_version;
+      out_raw("SOLVER: device gpu\n");
+      return {};
+    } catch (const std::exception& e) {
+      return e.what();
+    }
+  };
   bool pool_set = !tune_threads;  // set under tree_mu_ below: a command may be using the pool now
   try {
   for (;;) {
@@ -616,14 +629,15 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
           else
             out_raw(std::string("SOLVER: device cpu (") + fallback + ")\n");
         } else if (!metal) {
-          try {
-            metal = make_gpu_solve(*tree_, available_memory_bytes() * 9 / 10);
-            pause_requests_.sync_regrets = [&] { metal->publish_for_cpu(*tree_); };
-            metal_payoff_version = tree_->payoff_version;
-            out_raw("SOLVER: device gpu\n");
-          } catch (const std::exception& e) {
-            if (flop_tree) gpu_refused = e.what();
-            else out_raw(std::string("SOLVER: device cpu (") + e.what() + ")\n");
+          // On a constrained float32 resume, keep the ordinary GPU path
+          // first. With multiple CPU threads the hybrid beat checkpointing
+          // on HUNL 3BP. With one thread the GPU alone was faster (#746).
+          const bool can_checkpoint = tree_->iterations > 0 && !solver_->bfloat_regrets() && metal_available();
+          retry_checkpoint = can_checkpoint && flop_tree && pool().threads() > 1;
+          const std::string why = start_gpu(can_checkpoint && !retry_checkpoint);
+          if (!why.empty()) {
+            if (flop_tree) gpu_refused = why;
+            else out_raw("SOLVER: device cpu (" + why + ")\n");
           }
         }
         hybrid_wanted = hybrid_wanted || !gpu_refused.empty();
@@ -666,8 +680,8 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
           // a discrete GPU's share keeps float32 words (v4_hybrid's choice there); Metal's is the GPU solve's
           if (!gpu_refused.empty() && !metal_available()) solver_->set_bfloat_regrets(false);
         } else if (!gpu_refused.empty()) {
-          // as before: the GPU's reason first, its rounding kept
-          out_raw("SOLVER: device cpu (" + gpu_refused + "; on both: " + why + ")\n");
+          if (!retry_checkpoint || !start_gpu(true).empty())
+            out_raw("SOLVER: device cpu (" + gpu_refused + "; on both: " + why + ")\n");
         } else {
           solver_->set_bfloat_regrets(false);  // the CPU alone keeps its float32 rows, as it would have (#589)
           out_raw("SOLVER: device cpu (" + why + ")\n");
