@@ -104,6 +104,10 @@ documentation; contains no PioSOLVER code.
   down to a showdown, is built as one showdown node on the runouts, like an all-in. Same values, none of
   the nodes and rows: a preflop tree whose schematics bet on the flop only goes from 2.7 GB to 78 MB and
   solves 2.7x faster. Such a tree saves as version 6 (#484).
+- `set_zero_sum_subset on` uses one deal weight per hand pair for both players on a preflop
+  subset (#513). With consistent pot accounting, symmetric play before the flop and no rake,
+  chip EVs sum to the ante. The UPI default is off. `tools/preflop.py` enables it in its scripts.
+  Saved trees record the option in a second flags byte only when needed.
 - Multi-threaded over turn and river cards with a nested work-stealing pool and per-thread arena
   allocators.
 - Node **locking**: whole-node and per-combo (`lock_node`, `combo_lock_node`, `set_strategy`,

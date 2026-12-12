@@ -13,7 +13,8 @@
 // displayed strategy, as per-hand frequencies; `lossless` writes the exact records of v4 (regrets too).
 // v6 is v5 for a tree built with collapse_checkdowns (#484): the same layout, a different tree from the
 // same config, so the version says which one to build (and a binary that doesn't know refuses the file).
-// A tree without a collapsed subtree is written as v5.
+// v7 marks zero_sum_subset (#513). An old reader must refuse that game rather than silently
+// changing its deal. Bit 4 of mode records collapsed checkdowns in v7. Ordinary saves stay v5/v6.
 // gzip's CRC32 plus the trailer marker let check_tree_health detect corruption and truncation.
 #include <stdexcept>
 #include <zlib.h>
@@ -46,7 +47,7 @@ constexpr char kTrailer[8] = {'O', 'U', 'P', 'I', 'E', 'N', 'D', '!'};
 // 6: version 5 with check-downs built as one showdown node (set_collapse_checkdowns on, #484). The tree
 // has fewer nodes then, so a reader has to know; only a tree that has such nodes is written as 6, every
 // other save is written as before, as a 5. 5: quantised records; 4: segmented (lazy); 3: preflop trees; 2+ readable
-constexpr uint32_t kVersion = 6, kVersionPlain = 5;
+constexpr uint32_t kVersion = 7, kVersionCollapsed = 6, kVersionPlain = 5;
 
 struct Writer {
   std::string buf;
@@ -282,7 +283,7 @@ struct Header {
   uint32_t version = 0, truncate = 0;
   uint8_t mode = 0, precision = 0;
 };
-constexpr uint8_t kModeQ16 = 1, kModeCompressed = 2, kModeQuant = 4, kModeSmartTurns = 8;
+constexpr uint8_t kModeQ16 = 1, kModeCompressed = 2, kModeQuant = 4, kModeSmartTurns = 8, kModeCollapsed = 16;
 
 Header read_header(GzIn& in) {
   char magic[8];
@@ -500,6 +501,8 @@ LoadedConfig read_config_section(GzIn& in) {
   Reader r{buf.data(), buf.data() + buf.size()};
   read_config(r, lc.cfg, lc.pm, lc.info, lc.iters, lc.secs, lc.has_stats, lc.stats, lc.flop_ip_first, lc.opening,
               lc.sampling, lc.bfloat_regrets, lc.fp16_sums);
+  lc.cfg.zero_sum_subset = lc.h.version >= 7;
+  lc.cfg.collapse_checkdowns = lc.h.version == kVersionCollapsed || (lc.h.version >= 7 && (lc.h.mode & kModeCollapsed));
   return lc;
 }
 
@@ -796,10 +799,11 @@ std::string Upi::cmd_dump_tree(const Args& a) {
   const auto& g = *tree_;
   GzOut out(a[0], compress ? std::clamp(compression_level_ * 9 / 21, 1, 9) : 0);
   out.write(kMagic, 8);
-  out.put(g.checkdowns ? kVersion : kVersionPlain);
+  out.put(g.cfg.zero_sum_subset ? kVersion : g.checkdowns ? kVersionCollapsed : kVersionPlain);
   out.put(truncate);
   const uint8_t mode = static_cast<uint8_t>((compress ? kModeCompressed : 0) |
                                             (g.smart_turns && truncate == 4 ? kModeSmartTurns : 0) |
+                                            (g.cfg.zero_sum_subset && g.checkdowns ? kModeCollapsed : 0) |
                                             (lossless ? (g.compressed ? kModeQ16 : 0) : kModeQuant));
   out.put(mode);
   out.put(static_cast<uint8_t>(lossless ? 0 : prec));
@@ -891,7 +895,6 @@ std::string Upi::cmd_load_tree(const Args& a) {
   }
   GzIn& in = *inp;
   LoadedConfig lc = read_config_section(in);
-  lc.cfg.collapse_checkdowns = lc.h.version >= 6;
   auto t = std::make_unique<GameTree>();
   t->set_payoff(lc.pm);
   std::string err;

@@ -694,12 +694,13 @@ bets after the flop).
 Ranges that hold a hand class in part (single combos, combos at different weights) are checked
 with a note: the combos of a class need not play alike there, a result has one strategy for a class, and
 the loss includes what playing them alike costs. On all flops the two values of a solve add up to zero
-(to the ante, with one) and the spans are bounds. A flop subset is not dealt quite evenly to the two
-players and the values do not add up to that then; the check prints what they added up to, less the
-ante, when it shows: the losses and the ends of their spans are that uncertain,
-which was 0.004 bb/100 in a check on 50 shipped flops and can be most of the figure with three flops or
-narrow ranges, where the same check at another `--accuracy` has printed a loss outside the first one's
-span (`bench/where-the-time-goes.md`). Time: a solve of the
+(to the ante, with one) and the spans are bounds. On a flop subset they do too, as the tool builds it:
+its script has `set_zero_sum_subset on`, which deals a pair of hands at one weight for both players
+(#513). Without it a subset is not dealt quite evenly to the two and the values did not add up: by up to
+0.07 bb/100 on the shipped subsets, and by 2.8 with three flops and narrow ranges, where the same check
+at another `--accuracy` printed a loss outside the first one's span. The check still prints what the
+values added up to, less the ante, when it shows, which is then how far the solver's own figures are
+from exact (`bench/where-the-time-goes.md`). Time: a solve of the
 larger game for the reference and one for each player of each result, each from the start: on all flops
 of the default tree about 11 minutes for the reference and 3.5 to 5 for each of the others on the M4, 52
 minutes for the five results above; `--time`
@@ -1181,9 +1182,9 @@ the algorithm's first name, is still accepted.
 | Node IDs | `r`, `r:0`, then `c` / `f` / `b<amount>` where the amount is the **cumulative** chips invested by the bettor (e.g. `r:0:c:b20:c:7s:b60`), and card tokens at chance nodes. `?` means the first runout in display order (the highest card). |
 | Node types | `ROOT`, `OOP_DEC`, `IP_DEC`, `SPLIT_NODE`, `END_NODE`. All-ins before the river are `END_NODE`s whose value averages over every runout (no chance nodes), exactly like Pio. |
 | Children order | Bets/raises largest first, then check/call, then fold; dealt cards from `As` down to `2c`. `show_all_lines` walks the reverse order with `?` card markers. |
-| EVs | Chips relative to the tree start: payoff = share of the final pot - own chips invested in the tree, so `EV OOP + EV IP` = the dead money (`set_pot`'s third number: the players' own chips there are investments, so `set_pot 10 5 0` sums to 0). It held only approximately on boards with a suit symmetry and a flop all-in until #300. `calc_ev` matchups are weighted by the hand's own reach (Pio semantics); out-of-range hands print `nan`/`inf`, and an in-range hand that never reaches the node prints its counterfactual EV with matchups 0, as Pio does (#247). |
+| EVs | Chips relative to the tree start: payoff = share of the final pot - own chips invested in the tree, so `EV OOP + EV IP` = the dead money (`set_pot`'s third number: the players' own chips there are investments, so `set_pot 10 5 0` sums to 0). It held only approximately on boards with a suit symmetry and a flop all-in until #300. On a flop subset of a preflop tree it holds only nearly (within 0.07 bb/100 at the solutions of the shipped subsets) unless the tree was built with `set_zero_sum_subset on` (#513). `calc_ev` matchups are weighted by the hand's own reach (Pio semantics); out-of-range hands print `nan`/`inf`, and an in-range hand that never reaches the node prints its counterfactual EV with matchups 0, as Pio does (#247). |
 | Hands of either range | By default each player's hand list is their own range. `set_union_hands on` (before `build_tree`) makes it the union of both, like Pio: a hand only in the opponent's range gets a slot with reach 0, so `calc_ev` reports the **sign** of its counterfactual value (`inf`/`-inf` rather than a bare `inf`) and `calc_ev_pp`/`show_strategy_pp` list it. The equilibrium is unchanged; vectors get wider (about +23% solve time on `bench_flop`), which is why it is off by default. |
-| Check-downs | A line with no bets left (only checks down to the showdown) keeps its nodes, as in Pio: every turn and river card is there to browse, each with one-action nodes. Those store nothing: every decision with one action reads one shared row per player (#567), so a check-down costs its nodes, not a regret and strategy row per hand. `set_collapse_checkdowns on` (before `build_tree` / `build_preflop_tree`) builds each such subtree as one `END_NODE` valued over the runouts, exactly as an all-in is: same values and strategies, a fraction of the memory and time when the late streets have no bets (see *Preflop trees*). The nodes inside it then don't exist (a node id inside it answers `incorrect path`); `calc_ev` at the `END_NODE` works. "No choice left" is meant literally: one-action bets and calls (what `remove_line` can leave) collapse too, and the `END_NODE` shows the pot of the showdown it stands for. A save of such a tree is version 6 and carries the setting: `load_tree` turns it on for a version 6 file and off for an older one, as it replaces the rest of the configuration. |
+| Check-downs | A line with no bets left (only checks down to the showdown) keeps its nodes, as in Pio: every turn and river card is there to browse, each with one-action nodes. Those store nothing: every decision with one action reads one shared row per player (#567), so a check-down costs its nodes, not a regret and strategy row per hand. `set_collapse_checkdowns on` (before `build_tree` / `build_preflop_tree`) builds each such subtree as one `END_NODE` valued over the runouts, exactly as an all-in is: same values and strategies, a fraction of the memory and time when the late streets have no bets (see *Preflop trees*). The nodes inside it then don't exist (a node id inside it answers `incorrect path`); `calc_ev` at the `END_NODE` works. "No choice left" is meant literally: one-action bets and calls (what `remove_line` can leave) collapse too, and the `END_NODE` shows the pot of the showdown it stands for. With the default subset deal a save of such a tree is version 6 and carries the setting: `load_tree` turns it on for a version 6 file and off for an older one, as it replaces the rest of the configuration. |
 | SOLVER output | `SOLVER: started`, periodic `SOLVER:` blocks (running time, EVs, MES, `Exploitable for`) ending in END, and `SOLVER: stopped (<reason>)`. Command responses never interleave with these. |
 | Isomorphism | Querying a non-canonical card (e.g. `7s` when it mirrors `7d`) returns the suit-swapped strategy; node IDs keep the card you asked for. |
 
@@ -1198,7 +1199,7 @@ their implementation status, known differences, and regression/probe coverage.
 show_settings, bench, load_script, load_script_silent, skip_if_done, LABEL:, echo, repeat,
 show_hand_order, show_preflop_order, go, stop, wait_for_solver, take_a_break, solver_time,
 set_threads, set_info_freq, set_accuracy, set_recalc_accuracy, set_always_recalc (stored),
-set_isomorphism, set_union_hands, set_collapse_checkdowns, change_step / show_step (stored), show_iters, set_first_iteration_player,
+set_isomorphism, set_union_hands, set_collapse_checkdowns, set_zero_sum_subset, change_step / show_step (stored), show_iters, set_first_iteration_player,
 set_range, set_eff_stack, set_board, set_pot, add_line, remove_line, force_line, clear_lines,
 build_tree, list_algorithms, set_algorithm, ignore_mem_check, small_strats, set_outcome_tables,
 estimate_schematic_tree, show_memory, is_tree_present, show_node, show_children,
@@ -1252,11 +1253,19 @@ add preflop lines (absolute amounts incl. blinds; the SB = IP acts first), `buil
 `set_pot`/`set_eff_stack`/`add_line` for its postflop tree and `add_schematic_tree <exit>`; finally
 `add_all_flops` and `go`. Each subset flop stands for its whole suit-isomorphism class (its values are
 averaged over suit permutations; deal probabilities are normalized per hand pair by
-inclusion-exclusion), and preflop all-ins / pure-preflop exits use exact equity from the
+inclusion-exclusion, for each player's hand over the opponent's range, or with `set_zero_sum_subset on`
+using a shared weight for each pair of hands (see `docs/commands.md`),
+and preflop all-ins / pure-preflop exits use exact equity from the
 hand-vs-hand table (see below). As in Pio, each schematic's
 `set_pot` is taken literally: its per-player chips are investments and its dead money is free money.
 For whole-hand accounting give the preflop investments per player (e.g. `set_pot 100 100 0` after a
-3-bet to 100); `set_pot 0 0 200` makes the 200 dead money.
+3-bet to 100). With `set_zero_sum_subset on`, both players use the same weight per hand
+pair and split any undealt dead money. In chip EV with no rake and suit-symmetric preflop play,
+their values sum to the schematic's dead money. Use the same ante at every exit to keep the
+whole game constant-sum. Using `set_pot 0 0 200` instead makes 200 dead money at that exit.
+If a subset blocks every flop for some hand pairs, the fitted weights can only approximate
+each hand's starting share. Trees with this option enabled save as version 7 so older
+solvers refuse them instead of resuming with the wrong deal. Other saves stay unchanged.
 
 **Memory of preflop trees.** Every subset flop gets a copy of its exit's postflop tree, so what the
 schematics allow decides the size. A schematic that stops betting early is checked down from there, and
