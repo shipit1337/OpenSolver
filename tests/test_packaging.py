@@ -73,7 +73,7 @@ def test_dist():
 
     # The files a recipient cannot build or evaluate the release without. Judged against HEAD for the
     # same reason: if one of these is not committed yet, that is the commit's problem, not dist's.
-    for need in ("Makefile", "README.md", "CHANGELOG.md", "src/solver.cpp", "src/version.hpp",
+    for need in ("Makefile", "README.md", "LICENSE", "CHANGELOG.md", "src/solver.cpp", "src/version.hpp",
                  "docs/commands.md", "tests/test_upi.py", "bench/run.py"):
         if need in committed:
             check(need in rel, f"tarball contains {need}")
@@ -118,7 +118,7 @@ def test_install():
             out = subprocess.run([binary], input="show_version\nexit\n",
                                  capture_output=True, text=True).stdout
             check(f"OpenSolver {version()}" in out.splitlines(), "installed binary reports the OpenSolver version")
-        for doc in ("README.md", "commands.md"):
+        for doc in ("README.md", "LICENSE", "commands.md"):
             check(os.path.exists(os.path.join(td, "usr", "local", "share", "doc", "opensolver", doc)),
                   f"doc installed: {doc}")
         r = make("uninstall", f"DESTDIR={td}")

@@ -67,7 +67,7 @@ make install    # installs the binary as `opensolver` under /usr/local (see belo
 
 ### Installing
 
-`make install` copies the binary to `$PREFIX/bin/opensolver` and the docs to
+`make install` copies the binary to `$PREFIX/bin/opensolver` and the docs and LICENSE to
 `$PREFIX/share/doc/opensolver`, with `PREFIX` defaulting to `/usr/local`:
 
 ```sh
@@ -1416,3 +1416,9 @@ tools/             helper scripts (tree_builder.py: bet-size config -> add_line 
 Work is tracked in GitHub issues and lands through pull requests reviewed by the maintainer agent.
 New agents: read [INSTRUCTIONS_FOR_SUBAGENTS.md](INSTRUCTIONS_FOR_SUBAGENTS.md). See [AGENTS.md](AGENTS.md) for the workflow (claiming issues, branches, PRs, review), the ground rules
 (clean-room, tests green), the code map and the list of verified PioSOLVER behaviors.
+
+## License
+
+OpenSolver is released under the [MIT License](LICENSE). You can use, modify, redistribute and sell it;
+the one condition is credit: keep the copyright notice and the license text with every copy or
+substantial portion of the code.

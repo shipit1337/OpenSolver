@@ -261,7 +261,7 @@ DOCDIR      ?= $(PREFIX)/share/doc/$(BINNAME)
 install: $(INSTALL_BIN)
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(DOCDIR)
 	install -m 755 $(INSTALL_BIN) $(DESTDIR)$(PREFIX)/bin/$(BINNAME)
-	install -m 644 README.md docs/commands.md $(DESTDIR)$(DOCDIR)/
+	install -m 644 README.md LICENSE docs/commands.md $(DESTDIR)$(DOCDIR)/
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(BINNAME)

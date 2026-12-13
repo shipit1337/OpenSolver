@@ -8,8 +8,8 @@ First release. A heads-up no-limit hold'em solver for postflop and full preflop 
 PioSOLVER-compatible UPI text protocol. Independent implementation from the public UPI
 documentation; contains no PioSOLVER code.
 
-> **Not yet distributable.** The project has no licence file, so there are currently no terms under
-> which this can be used or sold. See the release-readiness issue before cutting a release.
+Released under the [MIT License](LICENSE) (#207): anyone may use, modify, redistribute or sell it,
+provided every copy keeps the copyright notice and the license text.
 
 ### Solver
 
