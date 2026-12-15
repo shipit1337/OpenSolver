@@ -21,7 +21,7 @@ SPEC.json:
         "turn":  {"mode": "protocol", "profile": "turn_protocol.json"},
         "river": {"mode": "schemes", "schemes": ["50", "100", "33 125", "50 a"]}
       },
-      "search_accuracy": 2.5,      # % of the pot each search phase solves to
+      "search_accuracy": 1.0,      # % of the pot each search phase solves to
       "tie_margin": 0.25,          # % of the node's pot a candidate must win by to replace an earlier one
       "accuracy": 0.3,             # % of the pot the final solve solves to
       "threads": 0, "algorithm": "", "info_freq": "auto",
@@ -423,7 +423,7 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
         if spec.get("algorithm"):
             upi.cmd(f"set_algorithm {spec['algorithm']}")
         upi.cmd(f"set_info_freq {spec.get('info_freq', 'auto')}")
-        search_acc = float(spec.get("search_accuracy", 2.5))
+        search_acc = float(spec.get("search_accuracy", 1.0))
 
         # street by street: the nodes, a mask per candidate, then the choice; bets first, then raises
         def search_pick(label, nodes, cands, masks, st):
