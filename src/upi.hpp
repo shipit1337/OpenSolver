@@ -314,6 +314,9 @@ class Upi {
   static constexpr double kHybridShare = 0.5;
 #endif
   double hybrid_share_ = kHybridShare;
+  // Whether hybrid_share_ has been read from the cache folder yet (once per process): a discrete GPU's timed
+  // share is remembered across runs per thread count, so a fresh solver starts where the last one settled.
+  bool hybrid_share_loaded_ = false;
   AutoReportSchedule auto_sched_;
   int threads_ = 0;
   double step_ = 1.0;
