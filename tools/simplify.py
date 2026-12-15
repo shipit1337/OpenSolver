@@ -168,7 +168,9 @@ def first_bet_nodes(upi: Upi, player: int, ncards: int, raises: bool = False) ->
     once. One solver command (first_bet_nodes) instead of a show_children per node. With `raises`, the nodes
     where the player faces a bet and has two or more raise sizes instead."""
     text = upi.cmd(f"first_bet_nodes {'OOP' if player == 0 else 'IP'} {ncards}" + (" raises" if raises else ""))
-    return [BetNode(l, player) for l in text.splitlines() if l.strip()]
+    nodes = [BetNode(l, player) for l in text.splitlines() if l.strip()]
+    # only nodes with a bet or raise to choose: OOP facing last street's aggressor with no donk sizes can only check
+    return [n for n in nodes if any(a > max(n.inv) for a in n.amounts)]
 
 
 CHUNK = 2000  # nodes per bulk command
