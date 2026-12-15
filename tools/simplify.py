@@ -426,19 +426,34 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
         search_acc = float(spec.get("search_accuracy", 2.5))
 
         # street by street: the nodes, a mask per candidate, then the choice; bets first, then raises
-        def search_pick(label, nodes, cands, masks, st):
-            """Search solves, one per candidate, then each node's best candidate by the player's EV."""
-            scores = {nid: [None] * len(cands) for nid in masks}
-            for ci, cand in enumerate(cands):
-                set_masks(upi, {nid: (ms[ci] if ms[ci] is not None else next(m for m in ms if m is not None))
-                                for nid, ms in masks.items() if any(m is not None for m in ms)})
-                t = solve(upi, search_acc, f"{label} search {' '.join(cand)}", verbose)
-                result["timings"][f"{label} {' '.join(cand)}"] = round(t, 2)
+        def search_groups(groups):
+            """Search solves, then each node's best candidate by the player's EV, for one or more groups
+            (label, nodes, cands, masks, st) at once: solve k plays candidate k of every group that has one
+            (a group with fewer candidates stays on its first), so a street's raise sizes ride along with
+            its bet sizes instead of costing solves of their own. Returns each group's picks."""
+            all_scores = [{nid: [None] * len(g[2]) for nid in g[3]} for g in groups]
+            for k in range(max(len(g[2]) for g in groups)):
+                names = []
+                for label, nodes, cands, masks, st in groups:
+                    ci = k if k < len(cands) else 0
+                    set_masks(upi, {nid: (ms[ci] if ms[ci] is not None else next(m for m in ms if m is not None))
+                                    for nid, ms in masks.items() if any(m is not None for m in ms)})
+                    if k < len(cands):
+                        names.append(f"{label} {' '.join(cands[k])}")
+                t = solve(upi, search_acc, "search " + " + ".join(names), verbose)
+                result["timings"]["search " + " + ".join(names)] = round(t, 2)
                 t0 = time.time()
-                have = [nid for nid, ms in masks.items() if ms[ci] is not None]
-                for nid, v in node_scores(upi, player, have).items():
-                    scores[nid][ci] = v
-                result["timings"][f"{label} {' '.join(cand)} scoring"] = round(time.time() - t0, 2)
+                for (label, nodes, cands, masks, st), scores in zip(groups, all_scores):
+                    if k >= len(cands):
+                        continue
+                    have = [nid for nid, ms in masks.items() if ms[k] is not None]
+                    for nid, v in node_scores(upi, player, have).items():
+                        scores[nid][k] = v
+                result["timings"]["scoring " + " + ".join(names)] = round(time.time() - t0, 2)
+            return [pick_best(g, sc) for g, sc in zip(groups, all_scores)]
+
+        def pick_best(group, scores):
+            label, nodes, cands, masks, st = group
             pots = {node.id: node.dead + node.inv[0] + node.inv[1] for node in nodes}
             min_gain = float(st.get("min_gain", spec.get("min_gain", 0.1)))
             tie = float(st.get("tie_margin", spec.get("tie_margin", 0.25)))
@@ -493,12 +508,13 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                         if m:
                             later_masks[node.id] = m
                     set_masks(upi, later_masks)
+            groups = []
             if mode == "protocol":
                 prof = st["profile_data"]
                 picks = {node.id: cands.index([protocol_size(prof, node.board)]) for node in nodes}
+                apply(street, nodes, cands, masks, picks)
             else:
-                picks = search_pick(street, nodes, cands, masks, st)
-            apply(street, nodes, cands, masks, picks)
+                groups.append((street, nodes, cands, masks, st))
 
             # raises: one size per node too (facing a bet with two or more raise sizes), picked the same way
             rcands = raise_candidates(cfg, st, street, player)
@@ -509,9 +525,10 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                         print(f"{street} raises: {len(rnodes)} decision nodes, {len(rcands)} candidates",
                               file=sys.stderr)
                     rmasks = {node.id: [raise_mask(cfg, node, c) for c in rcands] for node in rnodes}
-                    label = f"{street} raises"
-                    apply(label, rnodes, [[c] for c in rcands], rmasks,
-                          search_pick(label, rnodes, [[c] for c in rcands], rmasks, st))
+                    groups.append((f"{street} raises", rnodes, [[c] for c in rcands], rmasks, st))
+            if groups:
+                for g, picks in zip(groups, search_groups(groups)):
+                    apply(g[0], g[1], g[2], g[3], picks)
 
         t = solve(upi, float(spec.get("accuracy", 0.3)), "final", verbose)
         result["timings"]["final"] = round(t, 2)
