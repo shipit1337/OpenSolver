@@ -884,7 +884,12 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
             while (solver_->strategy_average_step(static_cast<int>(next_average - discount_restart_)).weight == 0.f)
               ++next_average;
           }
-          next_report_ = auto_sched_.next(tick, st.exploitability, accuracy > 0 ? target : 0.0, reset_t, next_average);
+          // In ticks since the DCFR clock restarted: after restart_discount (tools/simplify.py's warm starts)
+          // the tree's count is in the hundreds, and gaps scaled to it overshot a target by many iterations.
+          const long long base_t = sub ? 0 : discount_restart_;
+          next_report_ = base_t + auto_sched_.next(tick - base_t, st.exploitability, accuracy > 0 ? target : 0.0,
+                                                   reset_t > 0 ? reset_t - base_t : 0,
+                                                   next_average > 0 ? next_average - base_t : 0);
         }
       }
       if (limit) {

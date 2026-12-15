@@ -161,11 +161,12 @@ class BetNode:
         self.amounts = [int(x) for x in amounts.split()]
 
 
-def first_bet_nodes(upi: Upi, player: int, ncards: int) -> list[BetNode]:
+def first_bet_nodes(upi: Upi, player: int, ncards: int, raises: bool = False) -> list[BetNode]:
     """Every decision node of `player` on the street with `ncards` board cards where nobody has bet yet on
     that street (the player's own first bet: a lead, a c-bet, or a stab after a check), each internal node
-    once. One solver command (first_bet_nodes) instead of a show_children per node."""
-    text = upi.cmd(f"first_bet_nodes {'OOP' if player == 0 else 'IP'} {ncards}")
+    once. One solver command (first_bet_nodes) instead of a show_children per node. With `raises`, the nodes
+    where the player faces a bet and has two or more raise sizes instead."""
+    text = upi.cmd(f"first_bet_nodes {'OOP' if player == 0 else 'IP'} {ncards}" + (" raises" if raises else ""))
     return [BetNode(l, player) for l in text.splitlines() if l.strip()]
 
 
@@ -216,6 +217,47 @@ def scheme_mask(cfg, node: BetNode, scheme: list[str]) -> list[float] | None:
     # a million chips there made early uniform iterations dominate the average strategy and the reports
     block = -2.0 * (cfg.stack + cfg.pot)
     return [0.0 if (a <= mine or a in wanted) else block for a in amounts]
+
+
+def _norm_size(s: str) -> str:
+    s = str(s).strip().lower()
+    return "allin" if s in ("a", "allin", "all-in") else s
+
+
+def raise_candidates(cfg, st: dict, street: str, player: int) -> list[str]:
+    """The raise sizes to choose one from on `street`: the street spec's "raises" ({"mode": "full"} keeps
+    them all, {"sizes": [...]} names them), else every raise size the tree has for the player there (and
+    the all-in where the tree adds one)."""
+    rs = st.get("raises", {})
+    if rs.get("mode") == "full":
+        return []
+    if rs.get("sizes"):
+        return [_norm_size(s) for s in rs["sizes"]]
+    sc = cfg.street(STREETS.index(street), player)
+    out = [_norm_size(sp.text) for sp in sc.raise_]
+    if (sc.add_allin or sc.cap_allin or sc.cap_convert) and "allin" not in out:
+        out.append("allin")
+    return list(dict.fromkeys(out))
+
+
+def raise_mask(cfg, node: BetNode, size: str) -> list[float] | None:
+    """Incentives that leave only the raise of `size` (plus fold and call) at a node facing a bet; None when
+    no raise of the tree there comes from that size. Which size makes which raise comes from the tree
+    builder's own rules (min-raise, all-in threshold, merges)."""
+    p = node.player
+    mine, facing = node.inv[p], node.inv[1 - p]
+    tnode = tb.Node(STREETS.index({3: "flop", 4: "turn", 5: "river"}[len(node.board)]), node.inv, p, True, None)
+    want = None
+    for total, labels in tb._aggressive_options(cfg, tnode):
+        if size in {_norm_size(l) for l in labels} and total in node.amounts:
+            want = total
+            break
+    if want is None and size == "allin" and cfg.stack in node.amounts:
+        want = cfg.stack
+    if want is None:
+        return None
+    block = -2.0 * (cfg.stack + cfg.pot)
+    return [0.0 if (a <= facing or a == want) else block for a in node.amounts]
 
 
 def parse_scheme(s) -> list[str]:
@@ -382,8 +424,54 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
         upi.cmd(f"set_info_freq {spec.get('info_freq', 'auto')}")
         search_acc = float(spec.get("search_accuracy", 1.0))
 
-        # street by street: the nodes, a mask per candidate, then the choice
-        chosen_masks: dict[str, list[float]] = {}
+        # street by street: the nodes, a mask per candidate, then the choice; bets first, then raises
+        def search_pick(label, nodes, cands, masks, st):
+            """Search solves, one per candidate, then each node's best candidate by the player's EV."""
+            scores = {nid: [None] * len(cands) for nid in masks}
+            for ci, cand in enumerate(cands):
+                set_masks(upi, {nid: (ms[ci] if ms[ci] is not None else next(m for m in ms if m is not None))
+                                for nid, ms in masks.items() if any(m is not None for m in ms)})
+                t = solve(upi, search_acc, f"{label} search {' '.join(cand)}", verbose)
+                result["timings"][f"{label} {' '.join(cand)}"] = round(t, 2)
+                t0 = time.time()
+                have = [nid for nid, ms in masks.items() if ms[ci] is not None]
+                for nid, v in node_scores(upi, player, have).items():
+                    scores[nid][ci] = v
+                result["timings"][f"{label} {' '.join(cand)} scoring"] = round(time.time() - t0, 2)
+            pots = {node.id: node.dead + node.inv[0] + node.inv[1] for node in nodes}
+            min_gain = float(st.get("min_gain", spec.get("min_gain", 0.1)))
+            picks = {}
+            for nid, sc in scores.items():
+                # the best EV, but a scheme with more sizes must beat the best with fewer by min_gain % of the
+                # node's pot: a second size never loses EV at equilibrium, so it has to earn its place
+                order = sorted((i for i in range(len(cands)) if sc[i] is not None),
+                               key=lambda i: (len(cands[i]), -sc[i]))
+                if not order:
+                    picks[nid] = None
+                    continue
+                best = order[0]
+                for i in order[1:]:
+                    if sc[i] > sc[best] + (min_gain / 100 * pots[nid] if len(cands[i]) > len(cands[best]) else 0):
+                        best = i
+                picks[nid] = best
+                if verbose and len(scores) <= 8:
+                    print(f"  {nid}: " + ", ".join(f"{' '.join(c)}={sc[i]:.3f}" if sc[i] is not None
+                                                  else f"{' '.join(c)}=n/a" for i, c in enumerate(cands)),
+                          file=sys.stderr)
+            result.setdefault("scores", {})[label] = {
+                nid: {" ".join(c): (round(sc[i], 4) if sc[i] is not None else None) for i, c in enumerate(cands)}
+                for nid, sc in scores.items()} if len(scores) <= 200 else "too many nodes to list"
+            return picks
+
+        def apply(label, nodes, cands, masks, picks):
+            final = {}
+            for node in nodes:
+                i = picks.get(node.id)
+                if i is not None and masks[node.id][i] is not None:
+                    final[node.id] = masks[node.id][i]
+            set_masks(upi, final)
+            result["choices"][label] = {nid: " ".join(cands[i]) for nid, i in sorted(picks.items()) if i is not None}
+
         for street in STREETS[STREETS.index(first_street):]:
             if street not in plans:
                 continue
@@ -401,58 +489,25 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                         if m:
                             later_masks[node.id] = m
                     set_masks(upi, later_masks)
-            picks = {}
             if mode == "protocol":
                 prof = st["profile_data"]
-                for node in nodes:
-                    size = protocol_size(prof, node.board)
-                    picks[node.id] = cands.index([size])
+                picks = {node.id: cands.index([protocol_size(prof, node.board)]) for node in nodes}
             else:
-                scores = {nid: [None] * len(cands) for nid in masks}
-                for ci, cand in enumerate(cands):
-                    set_masks(upi, {nid: (ms[ci] if ms[ci] is not None else ms[0]) for nid, ms in masks.items()
-                                    if (ms[ci] if ms[ci] is not None else ms[0]) is not None})
-                    t = solve(upi, search_acc, f"{street} search {' '.join(cand)}", verbose)
-                    result["timings"][f"{street} {' '.join(cand)}"] = round(t, 2)
-                    t0 = time.time()
-                    have = [nid for nid, ms in masks.items() if ms[ci] is not None]
-                    for nid, v in node_scores(upi, player, have).items():
-                        scores[nid][ci] = v
-                    result["timings"][f"{street} {' '.join(cand)} scoring"] = round(time.time() - t0, 2)
-                pots = {node.id: node.dead + node.inv[0] + node.inv[1] for node in nodes}
-                min_gain = float(st.get("min_gain", spec.get("min_gain", 0.1)))
-                for nid, sc in scores.items():
-                    # the best EV, but a scheme with more sizes must beat the best with fewer by min_gain % of the
-                    # node's pot: a second size never loses EV at equilibrium, so it has to earn its place
-                    order = sorted((i for i in range(len(cands)) if sc[i] is not None),
-                                   key=lambda i: (len(cands[i]), -sc[i]))
-                    if not order:
-                        picks[nid] = None
-                        continue
-                    best = order[0]
-                    for i in order[1:]:
-                        if sc[i] > sc[best] + (min_gain / 100 * pots[nid] if len(cands[i]) > len(cands[best]) else 0):
-                            best = i
-                    picks[nid] = best
-                    if verbose and len(scores) <= 8:
-                        print(f"  {nid}: " + ", ".join(f"{' '.join(c)}={sc[i]:.3f}" if sc[i] is not None
-                                                      else f"{' '.join(c)}=n/a" for i, c in enumerate(cands)),
+                picks = search_pick(street, nodes, cands, masks, st)
+            apply(street, nodes, cands, masks, picks)
+
+            # raises: one size per node too (facing a bet with two or more raise sizes), picked the same way
+            rcands = raise_candidates(cfg, st, street, player)
+            if len(rcands) >= 2:
+                rnodes = first_bet_nodes(upi, player, STREET_CARDS[street], raises=True)
+                if rnodes:
+                    if verbose:
+                        print(f"{street} raises: {len(rnodes)} decision nodes, {len(rcands)} candidates",
                               file=sys.stderr)
-                result.setdefault("scores", {})[street] = {
-                    nid: {" ".join(c): (round(sc[i], 4) if sc[i] is not None else None) for i, c in enumerate(cands)}
-                    for nid, sc in scores.items()} if len(scores) <= 200 else "too many nodes to list"
-            final = {}
-            for node in nodes:
-                if picks[node.id] is None:
-                    continue
-                m = masks[node.id][picks[node.id]]
-                if m is not None:
-                    final[node.id] = m
-                    chosen_masks[node.id] = m
-            set_masks(upi, final)
-            picks = {nid: i for nid, i in picks.items() if i is not None}
-            result["choices"][street] = {
-                nid: " ".join(cands[i]) for nid, i in sorted(picks.items())}
+                    rmasks = {node.id: [raise_mask(cfg, node, c) for c in rcands] for node in rnodes}
+                    label = f"{street} raises"
+                    apply(label, rnodes, [[c] for c in rcands], rmasks,
+                          search_pick(label, rnodes, [[c] for c in rcands], rmasks, st))
 
         t = solve(upi, float(spec.get("accuracy", 0.3)), "final", verbose)
         result["timings"]["final"] = round(t, 2)
@@ -479,7 +534,12 @@ def main(argv=None) -> int:
     with open(args.spec) as fh:
         spec = json.load(fh)
     spec["_path"] = args.spec
-    res = run(spec, args.solver, args.verbose)
+    exe = args.solver
+    if os.path.exists(exe):  # Windows' CreateProcess does not look in the current folder for a bare name
+        exe = os.path.abspath(exe)
+    elif os.path.exists(exe + ".exe"):
+        exe = os.path.abspath(exe + ".exe")
+    res = run(spec, exe, args.verbose)
     text = json.dumps(res, indent=1)
     if args.out:
         with open(args.out, "w") as fh:

@@ -1261,14 +1261,17 @@ void Upi::register_node_commands() {
   H["calc_ev"] = [this](const Args& a) { return cmd_calc_ev(a, false); };
   H["calc_ev_pp"] = [this](const Args& a) { return cmd_calc_ev(a, true); };
   // Bulk helpers for tools/simplify.py (extensions; one round trip instead of one per node).
-  // first_bet_nodes P N: every decision node of player P on the street with N board cards where nobody
-  // has bet yet on that street, each internal node once (isomorphic runouts are not repeated). A line per
+  // first_bet_nodes P N [raises]: every decision node of player P on the street with N board cards where
+  // nobody has bet yet on that street (with "raises": where P faces a bet and has two or more raise sizes),
+  // each internal node once (isomorphic runouts are not repeated). A line per
   // node: "<id>|<board>|<inv OOP> <inv IP> <dead>|<P's investment after each action>".
   H["first_bet_nodes"] = [this](const Args& a) {
     if (a.size() < 2) throw CmdError{"incorrect or missing argument"};
     require_tree();
     const int p = player_arg(a[0]);
     const size_t ncards = static_cast<size_t>(std::stoi(a[1]));
+    const bool raises = a.size() > 2 && a[2] == "raises";
+    if (a.size() > 2 && !raises) throw CmdError{"incorrect or missing argument"};
     TreePause np(pause_requests_, tree_mu_, pause_cv_, pause_mu_);
     std::string s;
     std::vector<uint8_t> seen(tree_->nodes.size(), 0);
@@ -1284,7 +1287,21 @@ void Upi::register_node_commands() {
           if (lab == "f") continue;
           kids.push_back(resolve(r.id + ":" + lab));
         }
-        if (r.board.size() == ncards && n.player == p && an.inv[0] == an.inv[1]) {
+        bool want = false;
+        if (r.board.size() == ncards && n.player == p) {
+          if (!raises) {
+            want = an.inv[0] == an.inv[1];
+          } else if (an.inv[p] < an.inv[1 - p]) {
+            int nraise = 0;  // facing a bet with two or more raise sizes to choose from
+            for (auto& act : an.actions) {
+              const std::string lab = action_label(an, act);
+              if (lab == "f") continue;
+              if (tree_->an(tree_->nodes[resolve(r.id + ":" + lab).node]).inv[p] > an.inv[1 - p]) ++nraise;
+            }
+            want = nraise >= 2;
+          }
+        }
+        if (want) {
           s += r.id + "|";
           for (int c : r.board) s += card_str(c) + " ";
           s += "|" + std::to_string(an.inv[0]) + " " + std::to_string(an.inv[1]) + " " + std::to_string(an.dead) + "|";

@@ -759,6 +759,9 @@ def check_simplify_commands(u):
     pp = float(u.cmd("calc_ev_pp OOP r:0").split("\n")[0].split()[1])
     ev = [float(x) for x in u.cmd("node_evs OOP r:0 r:0:c").split()]
     check(len(ev) == 2 and abs(ev[0] - pp) < 1e-3, f"node_evs matches calc_ev_pp's EV line ({ev} vs {pp})")
+    rz = u.cmd("first_bet_nodes OOP 5 raises")
+    check(rz == "", f"first_bet_nodes raises: one raise size per node in this tree, nothing to choose ({rz!r})")
+    check(u.cmd("first_bet_nodes OOP 5 bogus").startswith("ERROR"), "first_bet_nodes: a bad third word is an error")
     check(u.cmd("set_incentives_nodes r:0 2 1 2 r:0:c 3 0 -5 0") == "set_incentives_nodes ok!", "set_incentives_nodes")
     check(u.cmd("show_incentives r:0") == "1.000000 2.000000 " and
           u.cmd("show_incentives r:0:c").split() == ["0.000000", "-5.000000", "0.000000"],
