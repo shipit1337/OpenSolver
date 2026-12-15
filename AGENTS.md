@@ -230,6 +230,9 @@ SIMD-group or 2.0 features, so it also compiles as CUDA C++ under NVRTC.
   regrets, nothing written). The GPU's rows are its subtrees' storage ranges packed (`DeviceLayout`);
   a 16-bit tree converts them per node, a chunk at a time. `WSOLVER_HYBRID=<share>` fixes the share
   (and turns it on under CPU algorithms); `WSOLVER_HYBRID_DEBUG=1` prints the share's timing.
+  A discrete GPU's timed share is remembered across runs, per CPU thread count, in `<cache_dir>/hybrid_share.txt`
+  (`cache_dir()` in pfh2h.hpp), so a fresh process starts balanced instead of at `kHybridShare` and a rebuild;
+  `WSOLVER_HYBRID_NO_MEMORY=1` ignores the file (Radeon RX 7700 + 24 threads, SRP to 0.3% of pot: 15.8 -> 15.1 s).
   - **On Apple Silicon (#589)** the device is metal.mm's `MetalSubtrees`: the tree's own float32 arrays are
     bound with `newBufferWithBytesNoCopy` (`MetalRows::shared`) and updated in place, at the tree's
     offsets (no `DeviceLayout`); arrays too small to be page-aligned are copied at the same offsets and
