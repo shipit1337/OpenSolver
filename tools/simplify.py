@@ -21,7 +21,8 @@ SPEC.json:
         "turn":  {"mode": "protocol", "profile": "turn_protocol.json"},
         "river": {"mode": "schemes", "schemes": ["50", "100", "33 125", "50 a"]}
       },
-      "search_accuracy": 1.0,      # % of the pot each search phase solves to
+      "search_accuracy": 2.5,      # % of the pot each search phase solves to
+      "tie_margin": 0.25,          # % of the node's pot a candidate must win by to replace an earlier one
       "accuracy": 0.3,             # % of the pot the final solve solves to
       "threads": 0, "algorithm": "", "info_freq": "auto",
       "save": "out.cfr"            # optional: dump_tree of the final solve
@@ -422,7 +423,7 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
         if spec.get("algorithm"):
             upi.cmd(f"set_algorithm {spec['algorithm']}")
         upi.cmd(f"set_info_freq {spec.get('info_freq', 'auto')}")
-        search_acc = float(spec.get("search_accuracy", 1.0))
+        search_acc = float(spec.get("search_accuracy", 2.5))
 
         # street by street: the nodes, a mask per candidate, then the choice; bets first, then raises
         def search_pick(label, nodes, cands, masks, st):
@@ -440,18 +441,21 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                 result["timings"][f"{label} {' '.join(cand)} scoring"] = round(time.time() - t0, 2)
             pots = {node.id: node.dead + node.inv[0] + node.inv[1] for node in nodes}
             min_gain = float(st.get("min_gain", spec.get("min_gain", 0.1)))
+            tie = float(st.get("tie_margin", spec.get("tie_margin", 0.25)))
             picks = {}
             for nid, sc in scores.items():
-                # the best EV, but a scheme with more sizes must beat the best with fewer by min_gain % of the
-                # node's pot: a second size never loses EV at equilibrium, so it has to earn its place
-                order = sorted((i for i in range(len(cands)) if sc[i] is not None),
-                               key=lambda i: (len(cands[i]), -sc[i]))
+                # The best EV, but a candidate only replaces the one before it (fewer sizes first, then the
+                # spec's order) if it wins by more than the search noise: tie_margin % of the node's pot, or
+                # min_gain % more for an extra size (a second size never loses EV at equilibrium, so it has
+                # to earn its place). Near-ties then go the same way every run.
+                order = sorted((i for i in range(len(cands)) if sc[i] is not None), key=lambda i: (len(cands[i]), i))
                 if not order:
                     picks[nid] = None
                     continue
                 best = order[0]
                 for i in order[1:]:
-                    if sc[i] > sc[best] + (min_gain / 100 * pots[nid] if len(cands[i]) > len(cands[best]) else 0):
+                    margin = tie + (min_gain if len(cands[i]) > len(cands[best]) else 0.0)
+                    if sc[i] > sc[best] + margin / 100 * pots[nid]:
                         best = i
                 picks[nid] = best
                 if verbose and len(scores) <= 8:
