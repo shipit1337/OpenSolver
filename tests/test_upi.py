@@ -743,6 +743,33 @@ def check_output_format(u):
     u.cmd("clear_incentives r:0")
 
 
+def check_simplify_commands(u):
+    """The bulk extensions tools/simplify.py uses: first_bet_nodes, node_evs, set_incentives_nodes, restart_discount."""
+    print("[simplify helpers: first_bet_nodes, node_evs, set_incentives_nodes, restart_discount]")
+    for c in ("free_tree", "set_board KhQs7d4c2s", "set_range OOP AA,KK,QQ,77,44,22,AK,AQ,KQ,QJs,JTs,T9s",
+              "set_range IP AA,KK,QQ,JJ,TT,AK,AQ,KQ,KJ,QJ,JT,T9s", "set_pot 0 0 100", "set_eff_stack 200",
+              "clear_lines", "add_line 75 200", "add_line 0 75 200", "add_line 0 50", "build_tree",
+              "set_accuracy 5", "go", "wait_for_solver"):
+        u.cmd(c)
+    oop = u.cmd("first_bet_nodes OOP 5").split("\n")
+    check(oop == ["r:0|Kh Qs 7d 4c 2s |0 0 100|75 0 "], f"first_bet_nodes OOP: the root, check and bet ({oop})")
+    ip = u.cmd("first_bet_nodes IP 5").split("\n")
+    check(len(ip) == 1 and ip[0].startswith("r:0:c|") and sorted(ip[0].split("|")[3].split()) == ["0", "50", "75"],
+          f"first_bet_nodes IP: the stab after the check, not the raise spot ({ip})")
+    pp = float(u.cmd("calc_ev_pp OOP r:0").split("\n")[0].split()[1])
+    ev = [float(x) for x in u.cmd("node_evs OOP r:0 r:0:c").split()]
+    check(len(ev) == 2 and abs(ev[0] - pp) < 1e-3, f"node_evs matches calc_ev_pp's EV line ({ev} vs {pp})")
+    check(u.cmd("set_incentives_nodes r:0 2 1 2 r:0:c 3 0 -5 0") == "set_incentives_nodes ok!", "set_incentives_nodes")
+    check(u.cmd("show_incentives r:0") == "1.000000 2.000000 " and
+          u.cmd("show_incentives r:0:c").split() == ["0.000000", "-5.000000", "0.000000"],
+          "set_incentives_nodes sets each node's values")
+    check(u.cmd("set_incentives_nodes r:0 3 1 2").startswith("ERROR"), "set_incentives_nodes: wrong count is an error")
+    check(u.cmd("restart_discount") == "restart_discount ok!", "restart_discount")
+    u.cmd("go")
+    u.cmd("wait_for_solver")
+    u.cmd("clear_incentives")
+
+
 def check_calc_ev_zero_reach(u):
     """calc_ev for an in-range hand that never reaches the node: its counterfactual EV, finite (#247)."""
     print("[calc_ev: in-range hands with zero reach]")
@@ -3692,6 +3719,7 @@ def main(exe, big=False):
         check_iso_symmetry(u)
         on_the_cpu(exe, check_threads_auto)
         check_output_format(u)
+        check_simplify_commands(u)
 
         check_force_line(u)
         check_scripts(u)

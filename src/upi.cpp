@@ -355,6 +355,7 @@ std::string Upi::dispatch(const std::string& cmd, const Args& args, bool& is_exi
       "combo_lock_node", "combo_unlock_all", "dump_tree", "eliminate_path", "estimate_rebuild_tree", "explo_partial", "go",
       "load_all_nodes", "lock_node", "node_count", "rebuild_tree", "set_icm", "set_strategy", "show_children",
       "show_effective_stack", "show_incentives", "show_locked_combos", "show_node", "show_strategy",
+      "first_bet_nodes", "node_evs", "set_incentives_nodes", "restart_discount",
       "show_strategy_pp", "show_win_evs", "solve_all_splits", "solve_partial", "unlock_all", "unlock_node"};
   if (!tree_ && needs_tree.count(cmd)) require_tree();
   // These change (or read) state the solving thread uses mid-iteration: run them between iterations,
@@ -1540,6 +1541,19 @@ void Upi::register_commands() {
       if (avg_delay_ != 32) solver_->set_average_sampling(AverageSampling::Dense);
     }
     return std::string("set_avg_delay ok!");
+  };
+  // restart_discount (extension, tools/simplify.py): restart the DCFR discount clock and the strategy average
+  // from the next iteration, keeping the regrets, as a change of payoff does (apply_payoff). For a solve that
+  // goes on after an edit that changes the game, such as incentives switching sizes on or off: the regrets
+  // carry the last solve over (a warm start), while the average forgets the play of the game before the edit,
+  // which otherwise held the exploitability up for hundreds of iterations (DCFR's late weights are near 1).
+  H["restart_discount"] = [this](const Args&) {
+    require_tree();
+    TreePause tp(pause_requests_, tree_mu_, pause_cv_, pause_mu_);
+    cached_root_stats_.reset();
+    if (tree_->iterations > 0) solver_->set_average_sampling(AverageSampling::Dense);
+    discount_restart_ = tree_->iterations;
+    return std::string("restart_discount ok!");
   };
   // show_avg_delay (extension): the current set_avg_delay. The viewer's fast preview compares
   // strategy averages across iterations and must not compare across the reset at n + 1.
