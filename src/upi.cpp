@@ -20,6 +20,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -30,6 +31,7 @@
 #include "state_transfer.hpp"
 #include "range.hpp"
 #include "version.hpp"
+#include "pfh2h.hpp"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -109,6 +111,58 @@ std::string join(const std::vector<std::string>& a, size_t from, const char* sep
     s += a[i];
   }
   return s;
+}
+
+
+// The timed hybrid share remembered across runs (a discrete GPU's, keyed by the CPU thread count, which moves
+// the balance): one "<threads> <share>" line each in <cache_dir>/hybrid_share.txt. A fresh process started at
+// 0.5 and moved to the measured share (0.62 with 24 threads and a Radeon RX 7700) at its first decision, a
+// rebuild of the device; starting there instead saves the rebuild and the early passes at the wrong share.
+// WSOLVER_HYBRID_NO_MEMORY=1 (tests) ignores the file.
+std::string hybrid_share_file() {
+  if (std::getenv("WSOLVER_HYBRID_NO_MEMORY")) return {};
+  const std::string dir = cache_dir();
+  return dir.empty() ? std::string() : dir + "/hybrid_share.txt";
+}
+
+bool load_hybrid_share(int threads, double& share) {
+  const std::string path = hybrid_share_file();
+  if (path.empty()) return false;
+  std::ifstream in(path);
+  int t = 0;
+  double s = 0;
+  while (in >> t >> s) {
+    if (t == threads && s >= 0.05 && s <= 0.95) {
+      share = s;
+      return true;
+    }
+  }
+  return false;
+}
+
+void save_hybrid_share(int threads, double share) {
+  const std::string path = hybrid_share_file();
+  if (path.empty()) return;
+  std::vector<std::pair<int, double>> rows;
+  {
+    std::ifstream in(path);
+    int t = 0;
+    double s = 0;
+    while (in >> t >> s)
+      if (t != threads) rows.emplace_back(t, s);
+  }
+  rows.emplace_back(threads, share);
+  std::error_code ec;
+  std::filesystem::create_directories(cache_dir(), ec);
+  const std::string tmp = path + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::trunc);
+    if (!out) return;
+    for (const auto& [t, s] : rows) out << t << ' ' << s << '\n';
+    if (!out) return;
+  }
+  std::filesystem::rename(tmp, path, ec);  // same directory: atomic where the system allows it
+  if (ec) std::filesystem::remove(tmp, ec);
 }
 
 }  // namespace
@@ -517,6 +571,10 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
   // v4_hybrid solves it, before the CPU alone: why the GPU alone did not take it, where it went there.
   std::string gpu_refused;
   const bool timed_share = hybrid_timed && !fixed_share;
+  if (timed_share && !hybrid_share_loaded_) {
+    hybrid_share_loaded_ = true;
+    load_hybrid_share(threads_ > 0 ? threads_ : hw_threads, hybrid_share_);
+  }
   double share = fixed_share ? std::clamp(std::atof(fixed_share), 0.0, 1.0) : timed_share ? hybrid_share_ : kHybridShare;
   double hybrid_setup_seconds = 0;
   long long hybrid_first_tick = 0;
@@ -762,7 +820,10 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
             }
             out_raw(buf);
           }
-          hybrid_share_ = hybrid ? share : hybrid_share_;
+          if (hybrid) {
+            hybrid_share_ = share;
+            save_hybrid_share(threads_ > 0 ? threads_ : hw_threads, share);
+          }
         }
         if (tree_->train_missing_rivers) {
           tree_->missing_street = 0;

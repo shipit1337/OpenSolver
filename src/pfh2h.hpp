@@ -4,6 +4,7 @@
 // (~/.cache/wsolver/pf_h2h_v1.bin) so later runs load it instantly.
 #pragma once
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -26,5 +27,9 @@ const PfTable& pf_table();
 // Direct independent enumeration of all C(48,5) boards for one disjoint pair (slow; for tests
 // and for verifying a generated table before it is cached).
 std::pair<uint32_t, uint32_t> pf_pair_direct(int h, int o);  // (wins of h, ties)
+
+// The solver's on-disk cache folder (WSOLVER_CACHE_DIR, else XDG_CACHE_HOME/wsolver, ~/.cache/wsolver or
+// %LOCALAPPDATA%/wsolver); empty when none can be found. Nothing is created here.
+std::string cache_dir();
 
 }  // namespace pio
