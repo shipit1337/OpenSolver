@@ -63,6 +63,9 @@ function chip(c, v, onEdit, onRemove) {
 function pickCondition(anchor, done, start) {
   document.querySelectorAll(".sp-pop").forEach((p) => p.remove());
   const pop = el("div", "sp-pop");
+  // clicks inside stay inside: choosing a category replaces the menu's items, and the outside-click check
+  // below would see the clicked item gone from the page and close the menu
+  pop.addEventListener("click", (ev) => ev.stopPropagation());
   const close = () => pop.remove();
   const showValues = (c, cur) => {
     pop.replaceChildren(el("div", "sp-pop-head", c.label));
@@ -110,9 +113,15 @@ function pickCondition(anchor, done, start) {
 /* ------------------------------------------------------------------ drag to reorder */
 
 function draggable(li, list, index, rerender) {
-  li.draggable = true;
-  li.ondragstart = (ev) => { ev.dataTransfer.setData("text/plain", String(index)); li.classList.add("dragging"); };
-  li.ondragend = () => li.classList.remove("dragging");
+  // only the handle starts a drag: a draggable row would keep its inputs and menus from taking clicks
+  li.draggable = false;
+  li.addEventListener("mousedown", (ev) => { li.draggable = !!ev.target.closest(".sp-handle"); });
+  li.ondragstart = (ev) => {
+    ev.stopPropagation();
+    ev.dataTransfer.setData("text/plain", String(index));
+    li.classList.add("dragging");
+  };
+  li.ondragend = () => { li.classList.remove("dragging"); li.draggable = false; };
   li.ondragover = (ev) => { ev.preventDefault(); li.classList.add("drop"); };
   li.ondragleave = () => li.classList.remove("drop");
   li.ondrop = (ev) => {
