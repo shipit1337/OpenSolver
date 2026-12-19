@@ -34,6 +34,10 @@ hands' EVs weighted by reach x compatible opponent combos (the solver's `node_ev
 a search solve with only that candidate allowed. Isomorphic runouts share one node.
 On the turn and river every runout is a node of its own, so the choice can differ card by card.
 
+A protocol rule may also name "line": "aggressor" / "caller" / "checked" (how the previous street went for
+the simplified player; a "caller" rule enables OOP leads into the aggressor), and the size "x" means check
+only. A street's "force_bet": true takes the check away where a size is chosen (a range bet).
+
 A protocol profile picks a size from the street's new card without solving:
     {"default": "75",
      "rules": [                                  # first match wins: the list order is the priority
@@ -206,20 +210,22 @@ def bet_total(cfg: tb.Config, size: str, mine: int, pot: int) -> int:
     return stack if Decimal(total) > threshold else min(total, stack)
 
 
-def scheme_mask(cfg, node: BetNode, scheme: list[str]) -> list[float] | None:
+def scheme_mask(cfg, node: BetNode, scheme: list[str], force: bool = False) -> list[float] | None:
     """Incentives that leave only `scheme`'s bets (and the check) at `node`; None when a size of the scheme
-    is not in the tree there (rounded onto another size, or past the stack)."""
+    is not in the tree there (rounded onto another size, or past the stack). The scheme ["x"] leaves only
+    the check; `force` takes the check away (a range bet)."""
     p = node.player
     mine = node.inv[p]
     pot = node.dead + node.inv[0] + node.inv[1]
-    wanted = {bet_total(cfg, s, mine, pot) for s in scheme}
+    wanted = {bet_total(cfg, s, mine, pot) for s in scheme if s.strip().lower() != "x"}
     amounts = node.amounts
     if not wanted <= set(amounts):
         return None
     # an incentive past anything the action could win switches it off without swamping the averages:
     # a million chips there made early uniform iterations dominate the average strategy and the reports
     block = -2.0 * (cfg.stack + cfg.pot)
-    return [0.0 if (a <= mine or a in wanted) else block for a in amounts]
+    keep_check = not (force and wanted)
+    return [0.0 if ((a <= mine and keep_check) or a in wanted) else block for a in amounts]
 
 
 def _norm_size(s: str) -> str:
@@ -324,10 +330,38 @@ def rule_matches(rule: dict, before: list[str], card: str) -> bool:
     return hit != bool(rule.get("not", False))
 
 
-def protocol_size(profile: dict, board: list[str]) -> str:
+def previous_street_line(node_id: str) -> str | None:
+    """How the street before the node's went, from the node id's actions: "aggressor" if the node's player
+    made the last bet or raise there, "caller" if the opponent did, "checked" if it checked through; None on
+    the first street of the tree. Actions alternate OOP, IP on each street."""
+    parts = node_id.split(":")[2:]
+    streets, cur = [], []
+    for t in parts:
+        if len(t) == 2 and t[0].upper() in RANKS and t[1].lower() in "cdhs":
+            streets.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    if not streets:
+        return None
+    prev = streets[-1]
+    player = len(cur) % 2  # who acts at the node: OOP after an even number of actions on its street
+    last = max((i for i, a in enumerate(prev) if a.startswith("b")), default=None)
+    if last is None:
+        return "checked"
+    return "aggressor" if last % 2 == player else "caller"
+
+
+def protocol_size(profile: dict, board: list[str], node_id: str = "") -> str:
+    """The first rule that matches wins, else the default. A rule may also name "line": "aggressor",
+    "caller" or "checked" (how the previous street went for this player), alone or with "when".
+    The size "x" means no bet there (check only)."""
     before, card = board[:-1], board[-1]
+    line = previous_street_line(node_id) if node_id else None
     for rule in profile.get("rules", []):
-        if rule_matches(rule, before, card):
+        if "line" in rule and rule["line"] != line:
+            continue
+        if "when" not in rule or rule_matches(rule, before, card):
             return str(rule["size"])
     return str(profile["default"])
 
@@ -386,13 +420,15 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
         else:
             raise ValueError(f"{street}: unknown mode {mode!r}")
         plans[street] = (mode, cands, st)
-        sizes = sorted({s for c in cands for s in c if s.lower() not in ("a", "allin")}, key=float)
+        sizes = sorted({s for c in cands for s in c if s.lower() not in ("a", "allin", "x")}, key=float)
         allin = any(s.lower() in ("a", "allin") for c in cands for s in c)
         cname = street.capitalize() + "Config" + ("IP" if player == 1 else "")
         overrides[f"{cname}.BetSize"] = ", ".join(sizes + (["a"] if allin else []))
         if player == 0:  # OOP's leads into the previous aggressor use DonkBetSize when it is set
-            overrides[f"{cname}.DonkBetSize"] = overrides[f"{cname}.BetSize"] if \
-                tb.parse_config(spot_text).street(STREETS.index(street), 0).donk else ""
+            # a protocol with a "caller" rule asks for those leads (donk bets) even where the config has none
+            donk_rules = mode == "protocol" and any(r.get("line") == "caller" for r in st["profile_data"].get("rules", []))
+            overrides[f"{cname}.DonkBetSize"] = overrides[f"{cname}.BetSize"] if (
+                donk_rules or tb.parse_config(spot_text).street(STREETS.index(street), 0).donk) else ""
 
     header = []
     for line in spot_text.splitlines():
@@ -485,7 +521,8 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
             nodes = first_bet_nodes(upi, player, STREET_CARDS[street])
             if verbose:
                 print(f"{street}: {len(nodes)} decision nodes, {len(cands)} candidates", file=sys.stderr)
-            masks = {node.id: [scheme_mask(cfg, node, c) for c in cands] for node in nodes}
+            force = bool(st.get("force_bet"))
+            masks = {node.id: [scheme_mask(cfg, node, c, force) for c in cands] for node in nodes}
             # later streets stay on their first candidate during the search (the cheap tree)
             for later in STREETS[STREETS.index(street) + 1:]:
                 if later in plans:
@@ -497,7 +534,7 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                     set_masks(upi, later_masks)
             if mode == "protocol":
                 prof = st["profile_data"]
-                picks = {node.id: cands.index([protocol_size(prof, node.board)]) for node in nodes}
+                picks = {node.id: cands.index([protocol_size(prof, node.board, node.id)]) for node in nodes}
             else:
                 picks = search_pick(street, nodes, cands, masks, st)
             apply(street, nodes, cands, masks, picks)
