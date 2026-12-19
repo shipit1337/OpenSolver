@@ -54,6 +54,7 @@ Texture conditions (all optional; any value can be a list meaning "one of these"
     connected    true: three ranks within a five-card window (a straight possible with two cards);
                  false: not
     gutters      how many distinct straights two hole cards can make on the flop (0 for K72)
+    has          the flop holds a card of this rank (or one of these ranks), e.g. "A" or ["A", "K"]
     not          a condition object that must NOT hold
 
 Results: out/<flop>/{full,IP,OOP}.json (the tools/simplify.py result, plus the profile used) and .cfr
@@ -124,6 +125,7 @@ def texture(flop: str) -> dict:
         "broadways": sum(r >= RANKS.index("T") for r in ranks),
         "connected": straights > 0,
         "gutters": straights,
+        "ranks": [RANKS[r] for r in ranks],
     }
 
 
@@ -146,6 +148,9 @@ def texture_matches(cond, tex: dict) -> bool:
                 return False
         elif k == "all":
             if not all(texture_matches(c, tex) for c in v):
+                return False
+        elif k == "has":  # the flop holds at least one card of these ranks
+            if not {str(x).upper() for x in _one_of(v)} & set(tex["ranks"]):
                 return False
         elif k == "broadways_min":
             if tex["broadways"] < int(v):

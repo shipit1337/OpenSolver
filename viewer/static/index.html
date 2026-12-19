@@ -20,6 +20,7 @@
     <button class="view-tab" data-view="study" role="tab">Browse</button>
     <button class="view-tab" data-view="drill" role="tab">Drill</button>
     <button class="view-tab" data-view="jobs" role="tab">Jobs</button>
+    <button class="view-tab" data-view="simplify" role="tab">Simplify</button>
     <button class="view-tab" data-view="settings" role="tab">Settings</button>
   </nav>
   <div class="topbar-spacer"></div>
@@ -501,6 +502,86 @@
           </div>
           <div class="btn-row"><button id="jb-add" class="btn primary">Queue batch</button></div>
           <div id="jb-info" class="build-info"></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<main id="view-simplify" class="view hidden">
+  <div class="build simplify">
+    <div class="build-main">
+      <section class="card">
+        <div class="card-head">
+          <h2>Flop texture rules</h2>
+          <div class="card-tools">
+            <button class="btn small" id="sp-add-rule">Add rule set</button>
+            <button class="btn small primary" id="sp-save-db">Save</button>
+          </div>
+        </div>
+        <p class="hint">Drag a rule set by its handle to set its priority: the first one that matches a flop picks that
+          side's profile. Conditions in one row must all hold (AND); separate rows are alternatives (OR).</p>
+        <ol id="sp-rules" class="sp-rules"></ol>
+        <div class="sp-default">
+          <b>Every other flop</b>
+          <span id="sp-default-profiles" class="sp-side-picks"></span>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2>Run</h2>
+          <div class="card-tools">
+            <span id="sp-state" class="tag">idle</span>
+            <button class="btn small" id="sp-plan">Preview</button>
+            <input id="sp-only" class="sp-only" placeholder="only these flops (optional)" spellcheck="false">
+            <button class="btn small primary" id="sp-run">Run database</button>
+            <button class="btn small danger hidden" id="sp-stop">Stop</button>
+          </div>
+        </div>
+        <div class="jobs-table-wrap"><table class="jobs-table" id="sp-table"></table></div>
+        <pre id="sp-log" class="jobs-log"></pre>
+      </section>
+    </div>
+    <aside class="build-side">
+      <section class="card">
+        <div class="card-head"><h2>Database</h2></div>
+        <div class="solve-form">
+          <label class="field"><span>Spot file (ranges, pot, stacks, #Key#Value tree)</span><input id="sp-spot" spellcheck="false" placeholder="C:\...\spot_srp_nodonk.txt"></label>
+          <label class="field"><span>Flops</span><select id="sp-flops"></select></label>
+          <div class="field"><span>Simplify</span>
+            <div class="radio-row">
+              <label><input type="checkbox" id="sp-side-IP" checked> IP</label>
+              <label><input type="checkbox" id="sp-side-OOP" checked> OOP</label>
+              <label><input type="checkbox" id="sp-full" checked> + full solve</label>
+            </div></div>
+          <label class="field"><span>Search accuracy</span><div class="suffix"><input id="sp-sacc" type="number" step="0.1" min="0.05"><i>% pot</i></div></label>
+          <label class="field"><span>Final accuracy</span><div class="suffix"><input id="sp-acc" type="number" step="0.05" min="0.01"><i>% pot</i></div></label>
+          <label class="field"><span>Threads (0 = all)</span><input id="sp-threads" type="number" min="0"></label>
+          <label class="field"><span>Algorithm</span><input id="sp-alg" placeholder="v4_hybrid" spellcheck="false"></label>
+          <label class="field"><span>After build (one command per line)</span><textarea id="sp-after" rows="2" spellcheck="false" placeholder="set_rake 0.05 40"></textarea></label>
+          <label class="field"><span>Results folder</span><input id="sp-out" spellcheck="false"></label>
+          <div class="field"><span>Save</span>
+            <div class="radio-row">
+              <label><input type="radio" name="sp-save" value="no_rivers" checked> No rivers</label>
+              <label><input type="radio" name="sp-save" value="full"> Full tree</label>
+              <label><input type="radio" name="sp-save" value=""> Don't save</label>
+            </div></div>
+          <p class="hint" id="sp-ws"></p>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2>Profiles</h2>
+          <div class="card-tools">
+            <select id="sp-prof-pick"></select>
+            <button class="btn small" id="sp-prof-new">New</button>
+            <button class="btn small" id="sp-prof-dup">Duplicate</button>
+          </div>
+        </div>
+        <div id="sp-prof-edit" class="sp-prof"></div>
+        <div class="btn-row">
+          <button class="btn primary" id="sp-prof-save">Save profile</button>
+          <button class="btn danger" id="sp-prof-del">Delete</button>
         </div>
       </section>
     </aside>

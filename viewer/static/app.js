@@ -13,6 +13,7 @@ import { initResolve, openSizes } from "./resolve.js";
 import { initFurther, pollFurther } from "./further.js";
 import { initLock } from "./lock.js";
 import { initJobs, showJobs, openReport } from "./jobs.js";
+import { initSimplify, showSimplify } from "./simplify.js";
 import { initPreview, previewStatus } from "./preview.js";
 import { initDrill, showDrill, drillHere } from "./drill.js";
 import { initSettings, updateDevice } from "./settings.js";
@@ -23,12 +24,13 @@ const app = { view: "study", tree: false, solving: false, rootPot: 0, bb: 0, ser
 
 /* ------------------------------------------------------------------ views */
 
-const VIEWS = ["build", "study", "drill", "jobs", "settings"];
+const VIEWS = ["build", "study", "drill", "jobs", "simplify", "settings"];
 
 function setView(v) {
   app.view = v;
   for (const name of VIEWS) $("view-" + name).classList.toggle("hidden", name !== v);
   showJobs(v === "jobs");
+  showSimplify(v === "simplify");
   showDrill(v === "drill");
   document.querySelectorAll(".view-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
   if (!location.hash.startsWith("#" + v)) history.replaceState(null, "", "#" + v);
@@ -230,6 +232,7 @@ async function boot() {
     setView("jobs");
     try { await openReport(app.loadedBatch, line); } catch (e) { fail(e); }
   };
+  initSimplify();
   initBuild({ built: async () => { app.tree = true; app.bb = 0; freshTree(); await refreshRootPot(); study.reset(); } });
   initJobs({ opened: async () => {
     app.tree = true;

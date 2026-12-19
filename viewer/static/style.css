@@ -1546,3 +1546,47 @@ button.pf-card-head { padding: 0; border: 0; background: transparent; }
 .auto-best button { padding: 0 9px; }
 .tree-flop-bet input { width: 124px; }   /* the number (up to 1000, and the spinner) beside the 58px "% pot" suffix */
 .tree-pot { font-weight: 600; font-size: 13px; }
+
+/* Simplify view: texture rule sets (drag to reorder), profile editor */
+.sp-rules, .sp-prules { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sp-rule { display: grid; grid-template-columns: 18px 26px minmax(0, 1fr) 20px auto 24px; align-items: center; gap: 10px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.sp-rule.dragging, .sp-prule.dragging { opacity: .4; }
+.sp-rule.drop, .sp-prule.drop { border-color: var(--accent); box-shadow: 0 -2px 0 var(--accent) inset; }
+.sp-handle { cursor: grab; color: var(--text-3); user-select: none; letter-spacing: -2px; }
+.sp-num { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px;
+  background: var(--surface-3); font-size: 12px; font-weight: 600; color: var(--text-2); }
+.sp-rule-body { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; min-width: 0; }
+.sp-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sp-or { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); font-weight: 600; }
+.sp-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; border-radius: 7px; background: var(--surface-3);
+  font-size: 12px; cursor: pointer; border: 1px solid transparent; }
+.sp-chip:hover { border-color: var(--border-strong, var(--border)); }
+.sp-chip.any { padding-right: 10px; cursor: default; font-weight: 600; }
+.sp-x { background: none; border: none; color: var(--text-3); cursor: pointer; font-size: 14px; padding: 0 4px; line-height: 1; }
+.sp-x:hover { color: var(--danger); }
+.sp-x.big { font-size: 18px; }
+.sp-arrow { color: var(--text-3); }
+.sp-side-picks { display: flex; flex-direction: column; gap: 4px; }
+.sp-side { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.sp-side .muted { width: 30px; }
+.sp-prof-sel { min-width: 170px; }
+.sp-default { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; padding: 10px 12px 10px 66px;
+  border: 1px dashed var(--border); border-radius: 10px; }
+.sp-only { width: 190px; height: 26px; font-size: 12px; }
+.sp-pop { position: fixed; z-index: 1000; width: 290px; max-height: 60vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 8px; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); display: flex; flex-direction: column; gap: 4px; }
+.sp-pop-head { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); padding: 2px 4px 6px; }
+.sp-pop-item { text-align: left; background: none; border: none; color: var(--text); padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.sp-pop-item:hover { background: var(--hover); }
+.sp-pop-vals { display: flex; flex-wrap: wrap; gap: 4px; }
+.sp-prof { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+.sp-street { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
+.sp-street-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sp-prule { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 6px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; }
+.sp-prule-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.sp-small { height: 26px; font-size: 12px; max-width: 150px; }
+.sp-size { width: 64px; height: 26px; font-size: 12px; }
+.sp-ranks { width: 110px; height: 26px; font-size: 12px; }
+.sp-not { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--text-2); }
+#sp-table td.err { color: var(--danger); }
