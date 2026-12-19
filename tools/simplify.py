@@ -35,7 +35,8 @@ a search solve with only that candidate allowed. Isomorphic runouts share one no
 On the turn and river every runout is a node of its own, so the choice can differ card by card.
 
 A protocol rule may also name "line": "aggressor" / "caller" / "checked" (how the previous street went for
-the simplified player; a "caller" rule enables OOP leads into the aggressor), and the size "x" means check
+the simplified player; a "caller" rule enables OOP leads into the aggressor), "bets": N (bets and raises on
+the previous street, e.g. 3 for a 3-bet pot), and the size "x" means check
 only. A street's "force_bet": true takes the check away where a size is chosen (a range bet).
 
 A protocol profile picks a size from the street's new card without solving:
@@ -352,14 +353,31 @@ def previous_street_line(node_id: str) -> str | None:
     return "aggressor" if last % 2 == player else "caller"
 
 
+def previous_street_bets(node_id: str) -> int | None:
+    """How many bets and raises the street before the node's had (1: a bet called, 2: raised, 3: 3-bet...)."""
+    parts = node_id.split(":")[2:]
+    streets, cur = [], []
+    for t in parts:
+        if len(t) == 2 and t[0].upper() in RANKS and t[1].lower() in "cdhs":
+            streets.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    return sum(a.startswith("b") for a in streets[-1]) if streets else None
+
+
 def protocol_size(profile: dict, board: list[str], node_id: str = "") -> str:
     """The first rule that matches wins, else the default. A rule may also name "line": "aggressor",
-    "caller" or "checked" (how the previous street went for this player), alone or with "when".
+    "caller" or "checked" (how the previous street went for this player) and "bets": N (the bets and
+    raises on the previous street: 1 a bet called, 2 a raise, 3 a 3-bet), alone or with "when".
     The size "x" means no bet there (check only)."""
     before, card = board[:-1], board[-1]
     line = previous_street_line(node_id) if node_id else None
+    nbets = previous_street_bets(node_id) if node_id else None
     for rule in profile.get("rules", []):
         if "line" in rule and rule["line"] != line:
+            continue
+        if "bets" in rule and int(rule["bets"]) != nbets:
             continue
         if "when" not in rule or rule_matches(rule, before, card):
             return str(rule["size"])
