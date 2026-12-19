@@ -259,6 +259,8 @@ function readDbForm() {
 async function saveDb() {
   readDbForm();
   await post("/api/simplify/database", { database: db });
+  st.tree_sizes = (await get("/api/simplify/state")).tree_sizes;   // the spot file may have changed
+  renderProfile();
   toast("Saved");
 }
 
@@ -287,8 +289,66 @@ function input(value, onChange, ph = "", cls = "") {
   i.oninput = () => onChange(i.value);
   return i;
 }
-const sizesText = (a) => (a || []).join(", ");
 const parseSizes = (t) => t.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
+
+/** The tree's sizes on a street ("bet" or "raise"), from the database's spot file. */
+const treeSizes = (street, kind) => ((st && st.tree_sizes && st.tree_sizes[street]) || {})[kind] || [];
+const sizeLabel = (v) => v === "x" ? "check" : v === "a" ? "all-in" : v + "%";
+
+/** A menu of the tree's sizes (plus check when `check`), keeping a value that isn't in the tree, and an
+ * "other..." entry that asks for any size. */
+function sizePick(street, kind, value, onChange, check = false, none = "") {
+  const opts = treeSizes(street, kind).slice();
+  if (check) opts.push("x");
+  if (value && !opts.includes(String(value))) opts.push(String(value));
+  const s = el("select", "sp-size");
+  if (none) s.appendChild(new Option(none, ""));
+  else if (!opts.length) s.appendChild(new Option("(no tree sizes)", ""));
+  for (const v of opts) s.appendChild(new Option(sizeLabel(v), v));
+  s.appendChild(new Option("other...", "__other"));
+  s.value = value == null || value === "" ? (none ? "" : opts[0] || "") : String(value);
+  if (s.value !== String(value ?? "") && s.value) onChange(s.value);   // a new rule takes the first tree size
+  s.onchange = () => {
+    if (s.value !== "__other") { onChange(s.value); return; }
+    const v = (prompt("Size in % of pot (a = all-in, x = check)", "") || "").trim().toLowerCase();
+    if (v) onChange(v);
+    renderProfile();
+  };
+  return s;
+}
+
+/** Toggle chips for choosing several of the tree's sizes; `values` is edited in place. */
+function sizeChips(street, kind, values, onChange) {
+  const box = el("span", "sp-size-chips");
+  const tree = treeSizes(street, kind);
+  const all = tree.slice();
+  // No list saved means every tree size: show them all picked, and save nothing while that stays true.
+  if (!values.length) values = tree.slice();
+  const save = onChange;
+  onChange = (v) => save(v.length === tree.length && tree.every((x) => v.includes(x)) ? [] : v);
+  for (const v of values) if (!all.includes(v)) all.push(v);
+  if (!all.length) box.appendChild(el("span", "muted", "no sizes in the tree on this street"));
+  for (const v of all) {
+    const b = el("button", "sp-szchip" + (values.includes(v) ? " on" : ""), sizeLabel(v));
+    b.type = "button";
+    b.onclick = () => {
+      const next = values.includes(v) ? values.filter((x) => x !== v) : values.concat([v]);
+      onChange(all.filter((x) => next.includes(x)));
+      renderProfile();
+    };
+    box.appendChild(b);
+  }
+  const add = el("button", "sp-szchip add", "+");
+  add.type = "button";
+  add.title = "A size that isn't in the tree";
+  add.onclick = () => {
+    const v = (prompt("Size in % of pot (a = all-in)", "") || "").trim().toLowerCase();
+    if (v && !values.includes(v)) onChange(values.concat([v]));
+    renderProfile();
+  };
+  box.appendChild(add);
+  return box;
+}
 
 function renderRuleList(street, pd) {
   const ol = el("ol", "sp-prules");
@@ -313,7 +373,7 @@ function renderRuleList(street, pd) {
       li.appendChild(notL);
     }
     li.appendChild(el("span", "sp-arrow", "→"));
-    li.appendChild(input(r.size, (v) => { r.size = v.trim(); }, "size % or x", "sp-size"));
+    li.appendChild(sizePick(street, "bet", r.size, (v) => { r.size = v; }, true));
     const del = el("button", "sp-x", "×");
     del.onclick = () => { pd.rules.splice(i, 1); renderProfile(); };
     li.appendChild(del);
@@ -336,15 +396,29 @@ function renderStreet(street) {
     }));
   box.appendChild(head);
   if (s.mode === "auto") {
-    box.appendChild(el("span", "hint", "Sizes to choose one from, per spot (% pot, a = all-in)"));
-    box.appendChild(input(sizesText(s.sizes), (v) => { s.sizes = parseSizes(v); }, "33, 75"));
+    box.appendChild(el("span", "hint", "Sizes to choose one from, per spot"));
+    box.appendChild(sizeChips(street, "bet", s.sizes || [], (v) => { if (v.length) s.sizes = v; else delete s.sizes; }));
   } else if (s.mode === "schemes") {
-    box.appendChild(el("span", "hint", "One scheme per line (one or two sizes); the best per spot is used"));
-    const ta = el("textarea");
-    ta.rows = 3;
-    ta.value = (s.schemes || []).join("\n");
-    ta.oninput = () => { s.schemes = ta.value.split("\n").map((x) => x.trim()).filter(Boolean); };
-    box.appendChild(ta);
+    box.appendChild(el("span", "hint", "Schemes of one or two sizes; the best per spot is used"));
+    s.schemes = s.schemes || [];
+    const ol = el("ol", "sp-prules");
+    s.schemes.forEach((sc, i) => {
+      const parts = parseSizes(sc);
+      const li = el("li", "sp-prule");
+      li.appendChild(el("span", "sp-num", String(i + 1)));
+      const set = (a, b) => { s.schemes[i] = [a, b].filter(Boolean).join(" "); };
+      li.appendChild(sizePick(street, "bet", parts[0], (v) => set(v, parseSizes(s.schemes[i])[1])));
+      li.appendChild(el("span", "muted", "+"));
+      li.appendChild(sizePick(street, "bet", parts[1] || "", (v) => set(parseSizes(s.schemes[i])[0], v), false, "(one size)"));
+      const del = el("button", "sp-x", "×");
+      del.onclick = () => { s.schemes.splice(i, 1); renderProfile(); };
+      li.appendChild(del);
+      ol.appendChild(li);
+    });
+    box.appendChild(ol);
+    const add = el("button", "btn tiny", "+ scheme");
+    add.onclick = () => { s.schemes.push(treeSizes(street, "bet")[0] || "50"); renderProfile(); };
+    box.appendChild(add);
   } else if (s.mode === "protocol") {
     const pd = s.profile_data = s.profile_data || { default: "100", rules: [] };
     box.appendChild(el("span", "hint", street === "flop" ? "The flop size" :
@@ -353,11 +427,11 @@ function renderStreet(street) {
     const row = el("div", "sp-prule-tools");
     if (street !== "flop") {
       const add = el("button", "btn tiny", "+ rule");
-      add.onclick = () => { pd.rules.push({ size: "50" }); renderProfile(); };
+      add.onclick = () => { pd.rules.push({ size: treeSizes(street, "bet")[0] || "50" }); renderProfile(); };
       row.appendChild(add);
     }
     row.appendChild(el("span", "muted", street === "flop" ? "Size" : "Everything else →"));
-    row.appendChild(input(pd.default, (v) => { pd.default = v.trim(); }, "size", "sp-size"));
+    row.appendChild(sizePick(street, "bet", pd.default, (v) => { pd.default = v; }, street !== "flop"));
     const fl = el("label", "sp-not");
     const fb = el("input");
     fb.type = "checkbox";
@@ -376,8 +450,8 @@ function renderStreet(street) {
       renderProfile();
     }, "sp-small"));
     if (rs.mode !== "full") {
-      rr.appendChild(input(sizesText(rs.sizes), (v) => { const z = parseSizes(v); if (z.length) s.raises = { sizes: z }; else delete s.raises; },
-        "tree's sizes (or e.g. 75, a)", "sp-ranks"));
+      rr.appendChild(el("span", "muted", "from"));
+      rr.appendChild(sizeChips(street, "raise", rs.sizes || [], (z) => { if (z.length) s.raises = { sizes: z }; else delete s.raises; }));
     }
     box.appendChild(rr);
   }

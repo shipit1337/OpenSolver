@@ -170,6 +170,38 @@ class SimplifyService:
                         out.append(p)
         return out
 
+    def tree_sizes(self):
+        """The bet and raise sizes of the database's tree per street (both players, as written in the spot
+        file's #Key#Value headers), for the profile editor's menus. Empty when no spot file is set."""
+        db = self.database()
+        out = {st: {"bet": [], "raise": []} for st in ("flop", "turn", "river")}
+        spot = db.get("spot")
+        if not spot:
+            return out
+        try:
+            with open(os.path.join(self.ws, spot)) as fh:
+                cfg = sb.simplify.tb.parse_config(fh.read())
+        except (OSError, ValueError):
+            return out
+        for i, street in enumerate(("flop", "turn", "river")):
+            bets, raises = [], []
+            for player in (0, 1):
+                sc = cfg.street(i, player)
+                for spec in list(sc.bet) + list(sc.donk):
+                    bets.append("a" if spec.kind == "allin" else spec.text)
+                for spec in sc.raise_:
+                    raises.append("a" if spec.kind == "allin" else spec.text)
+                if sc.add_allin or sc.cap_allin:
+                    bets.append("a")
+                    raises.append("a")
+
+            def order(xs):
+                xs = list(dict.fromkeys(x for x in xs if x))
+                num = sorted((x for x in xs if x.replace(".", "", 1).isdigit()), key=float)
+                return num + [x for x in xs if x not in num]
+            out[street] = {"bet": order(bets), "raise": order(raises)}
+        return out
+
     def plan(self, _b=None):
         db = self.database()
         try:
@@ -231,7 +263,7 @@ class SimplifyService:
     def state(self):
         return {"workspace": self.ws, "profiles": self.profiles(), "database": self.database(),
                 "flop_files": self.flop_files(), "running": self.running(), "last_rc": self.last_rc,
-                "log": list(self.log)[-80:], "summary": self.summary()}
+                "log": list(self.log)[-80:], "summary": self.summary(), "tree_sizes": self.tree_sizes()}
 
     # ---- HTTP
     def api(self, method, path, query, body):
