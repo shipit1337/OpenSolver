@@ -25,7 +25,8 @@ SPEC.json:
       "tie_margin": 0.25,          # % of the node's pot a candidate must win by to replace an earlier one
       "accuracy": 0.3,             # % of the pot the final solve solves to
       "threads": 0, "algorithm": "", "info_freq": "auto",
-      "save": "out.cfr"            # optional: dump_tree of the final solve
+      "save": "out.cfr",           # optional: dump_tree of the final solve
+      "save_mode": "full"          # or no_rivers / no_turns (smaller; later streets re-solved when browsed)
     }
 
 "auto" picks one size from "sizes" per decision node; "schemes" picks one scheme (one or two sizes, "a" for the
@@ -403,8 +404,11 @@ def solve(upi: Upi, accuracy_pct: float, label: str, verbose: bool):
 
 def run(spec: dict, exe: str, verbose: bool = False) -> dict:
     base = os.path.dirname(os.path.abspath(spec.get("_path", ".")))
-    with open(os.path.join(base, spec["spot"])) as fh:
-        spot_text = fh.read()
+    if "spot_text" in spec:  # tools/simplify_batch.py passes the spot with its board filled in
+        spot_text = spec["spot_text"]
+    else:
+        with open(os.path.join(base, spec["spot"])) as fh:
+            spot_text = fh.read()
     player = {"OOP": 0, "IP": 1}[spec["player"].upper()]
     streets = spec.get("streets", {})
     first_street = None
@@ -579,7 +583,7 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                 stats[k.strip()] = v.strip()
         result["final"] = stats
         if spec.get("save"):
-            upi.cmd(f'dump_tree "{os.path.join(base, spec["save"])}" full')
+            upi.cmd(f'dump_tree "{os.path.join(base, spec["save"])}" {spec.get("save_mode", "full")}')
     finally:
         upi.close()
     return result
