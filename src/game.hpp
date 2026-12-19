@@ -12,6 +12,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <map>
 #include <set>
 #include <vector>
 #ifdef __APPLE__
@@ -84,6 +85,11 @@ struct GameConfig {
   RiverSizing river_sizing = RiverSizing::Full;
   bool geometric_turns = false;    // with Smart rivers, one bet and one raise on the turn too (simplify_turns)
   std::set<std::vector<int32_t>> rare_lines;  // with Smart rivers, lines pruned for the flop solve (prune_rare)
+  // prune_nodes (extension): per decision of the action tree (its id) on one board (its card mask), the
+  // actions it keeps, by their totals; the build gives that node, on that board only, a copy of its action
+  // subtree without the others. prune_base is the action tree's node count the ids belong to.
+  std::map<std::pair<int32_t, uint64_t>, std::vector<int32_t>> prune;
+  uint32_t prune_base = 0;
   bool preflop = false;            // preflop tree (board empty): lines are preflop lines
   std::vector<Schematic> schematics;
   std::vector<SubsetFlop> subset;  // used only when schematics are attached (full preflop tree)
@@ -309,6 +315,11 @@ class GameTree {
   GameConfig cfg;
   std::unique_ptr<ActionNode> aroot;
   std::vector<ActionNode*> anodes;
+  uint32_t base_anodes = 0;  // anodes of the action tree itself; pruned copies (cfg.prune) follow them
+  std::vector<std::unique_ptr<ActionNode>> prune_copies;
+  std::map<std::pair<int32_t, uint64_t>, const ActionNode*> prune_at;  // cfg.prune key -> its copy
+  uint64_t pruned_nodes = 0;  // decisions the build gave a pruned copy
+  bool build_prune_copies(std::string& err);
   std::vector<GNode> nodes;  // nodes[0] = root decision node (r:0)
   std::vector<ChanceInfo> chances;
   std::vector<ShowdownBoard> showdowns;

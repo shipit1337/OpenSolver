@@ -1738,6 +1738,44 @@ void Upi::register_node_commands() {
     }
     return std::string("set_incentives_nodes ok!");
   };
+  // prune_nodes id k f1..fk id k f1..fk ... (extension): f = 1 keeps the node's action, 0 takes it out with its
+  // subtree. Unlike an incentive, which leaves the action in the tree and only stops it being played, the next
+  // build_tree builds the tree without it, on that node's board only, so its rows are never allocated. The list
+  // stays until clear_prune or a change to the board, pot, stack, isomorphism or lines.
+  H["prune_nodes"] = [this](const Args& a) {
+    require_tree();
+    auto prune = cfg_.prune;  // committed only if every entry is good
+    if (cfg_.prune_base != tree_->base_anodes) prune.clear();
+    size_t i = 0;
+    while (i < a.size()) {
+      if (i + 1 >= a.size()) throw CmdError{"incorrect or missing argument"};
+      NodeRef r = resolve(a[i]);
+      if (r.pseudo_root) throw CmdError{"incorrect node"};
+      const GNode& n = tree_->nodes[r.node];
+      if (n.kind != ANodeKind::Decision) throw CmdError{"incorrect node"};
+      const ActionNode& an = *tree_->anodes[n.anode];
+      const size_t k = static_cast<size_t>(std::stoul(a[i + 1]));
+      if (k != an.actions.size() || i + 2 + k > a.size()) throw CmdError{"incorrect or missing argument"};
+      std::vector<int32_t> keep;
+      for (size_t j = 0; j < k; ++j)
+        if (a[i + 2 + j] != "0") keep.push_back(an.actions[j].total);
+      if (keep.empty()) throw CmdError{"prune_nodes would leave a decision with no actions"};
+      prune[{an.orig >= 0 ? an.orig : an.id, tree_->dec_board[n.aux]}] = std::move(keep);
+      i += 2 + k;
+    }
+    cfg_.prune = std::move(prune);
+    cfg_.prune_base = tree_->base_anodes;
+    return std::string("prune_nodes ok!");
+  };
+  H["clear_prune"] = [this](const Args&) {
+    cfg_.prune.clear();
+    return std::string("clear_prune ok!");
+  };
+  // show_prune: the nodes listed for the next build, and the decisions the current tree built pruned
+  H["show_prune"] = [this](const Args&) {
+    return "listed " + std::to_string(cfg_.prune.size()) + "\npruned " +
+           std::to_string(tree_ ? tree_->pruned_nodes : 0);
+  };
   H["show_incentives"] = [this](const Args& a) {
     if (a.empty()) throw CmdError{"incorrect or missing argument"};
     NodeRef r = resolve(a[0]);

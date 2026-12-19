@@ -189,6 +189,14 @@ def set_masks(upi: Upi, masks: dict[str, list[float]]):
             f"{nid} {len(m)} " + " ".join(f"{x:g}" for x in m) for nid, m in items[i:i + CHUNK]))
 
 
+def prune_masks(upi: Upi, masks: dict[str, list[float]]):
+    """List each node's switched-off actions (negative incentives) for the next build_tree to leave out."""
+    items = [(nid, m) for nid, m in masks.items() if any(x < 0 for x in m)]
+    for i in range(0, len(items), CHUNK):
+        upi.cmd("prune_nodes " + " ".join(
+            f"{nid} {len(m)} " + " ".join("0" if x < 0 else "1" for x in m) for nid, m in items[i:i + CHUNK]))
+
+
 def node_scores(upi: Upi, player: int, ids: list[str]) -> dict[str, float]:
     """The player's average EV at each node in chips (reach x compatible opponent mass weighted)."""
     out = {}
@@ -477,12 +485,17 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
             upi.cmd(l)
         if spec.get("threads"):
             upi.cmd(f"set_threads {spec['threads']}")
-        upi.cmd("build_tree")
-        for extra in spec.get("after_build", []):  # e.g. "set_rake 0.05 40"
-            upi.cmd(extra)
-        if spec.get("algorithm"):
-            upi.cmd(f"set_algorithm {spec['algorithm']}")
-        upi.cmd(f"set_info_freq {spec.get('info_freq', 'auto')}")
+        def build():
+            upi.cmd("build_tree")
+            for extra in spec.get("after_build", []):  # e.g. "set_rake 0.05 40"
+                upi.cmd(extra)
+            if spec.get("algorithm"):
+                upi.cmd(f"set_algorithm {spec['algorithm']}")
+            upi.cmd(f"set_info_freq {spec.get('info_freq', 'auto')}")
+            result["tree_memory"] = upi.cmd("estimate_tree").strip()
+
+        build()
+        final_masks = {}  # every node's chosen sizes, for pruning the final tree
         search_acc = float(spec.get("search_accuracy", 1.0))
 
         # street by street: the nodes, a mask per candidate, then the choice; bets first, then raises
@@ -534,6 +547,7 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                 if i is not None and masks[node.id][i] is not None:
                     final[node.id] = masks[node.id][i]
             set_masks(upi, final)
+            final_masks.update(final)
             result["choices"][label] = {nid: " ".join(cands[i]) for nid, i in sorted(picks.items()) if i is not None}
 
         for street in STREETS[STREETS.index(first_street):]:
@@ -574,6 +588,16 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                     apply(label, rnodes, [[c] for c in rcands], rmasks,
                           search_pick(label, rnodes, [[c] for c in rcands], rmasks, st))
 
+        # prune (default): the final tree is built without the switched-off sizes, so they take no memory
+        # and no time. The searches' rows don't carry over to the new tree: the final solve starts afresh.
+        if spec.get("prune", True) and final_masks:
+            t0 = time.time()
+            upi.cmd("clear_prune")
+            prune_masks(upi, final_masks)
+            build()
+            pruned = upi.cmd("show_prune").split()
+            result["pruned_nodes"] = int(pruned[-1]) if pruned else 0
+            result["timings"]["prune"] = round(time.time() - t0, 2)
         t = solve(upi, float(spec.get("accuracy", 0.3)), "final", verbose)
         result["timings"]["final"] = round(t, 2)
         stats = {}
