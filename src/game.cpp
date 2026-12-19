@@ -487,6 +487,14 @@ struct Filler {
   }
 
   void fill(uint32_t idx, const ActionNode* an, std::vector<int>& board) {
+    if (!g.prune_at.empty() && an->kind == ANodeKind::Decision) {
+      // prune_nodes: this decision on this board keeps only some actions: its pruned copy stands in
+      auto it = g.prune_at.find({an->orig >= 0 ? an->orig : an->id, board_mask(board)});
+      if (it != g.prune_at.end()) {
+        an = it->second;
+        ++g.pruned_nodes;
+      }
+    }
     GNode n{};
     n.kind = an->kind;
     n.player = an->player;
@@ -645,6 +653,78 @@ struct Filler {
 
 }  // namespace
 
+// A copy of `s` and its subtree for prune_nodes: `keep` (action totals) at its top, everything below as it is.
+// Every copied node remembers the action tree node it copies (orig), which is what cfg.prune is keyed on.
+static std::unique_ptr<ActionNode> prune_copy(const ActionNode& s, const std::vector<int32_t>* keep) {
+  auto d = std::make_unique<ActionNode>();
+  d->kind = s.kind;
+  d->blind_option = s.blind_option;
+  d->preflop_exit = s.preflop_exit;
+  d->player = s.player;
+  d->board_len = s.board_len;
+  d->allin = s.allin;
+  d->inv[0] = s.inv[0];
+  d->inv[1] = s.inv[1];
+  d->dead = s.dead;
+  d->street_start[0] = s.street_start[0];
+  d->street_start[1] = s.street_start[1];
+  d->line = s.line;
+  d->orig = s.orig >= 0 ? s.orig : s.id;
+  for (size_t i = 0; i < s.children.size(); ++i) {
+    if (keep && s.kind == ANodeKind::Decision &&
+        std::find(keep->begin(), keep->end(), s.actions[i].total) == keep->end())
+      continue;
+    if (s.kind == ANodeKind::Decision) d->actions.push_back(s.actions[i]);
+    d->children.push_back(prune_copy(*s.children[i], nullptr));
+  }
+  return d;
+}
+
+bool GameTree::build_prune_copies(std::string& err) {
+  prune_copies.clear();
+  prune_at.clear();
+  pruned_nodes = 0;
+  if (cfg.prune.empty()) return true;
+  if (cfg.prune_base != base_anodes) {
+    err = "the pruned nodes belong to another tree (clear_prune)";
+    return false;
+  }
+  std::map<std::pair<int32_t, std::vector<int32_t>>, const ActionNode*> made;  // one copy per node and kept set
+  for (const auto& [key, keep] : cfg.prune) {
+    if (key.first < 0 || static_cast<uint32_t>(key.first) >= base_anodes) {
+      err = "the pruned nodes belong to another tree (clear_prune)";
+      return false;
+    }
+    const ActionNode& s = *anodes[static_cast<size_t>(key.first)];
+    if (s.kind != ANodeKind::Decision) continue;
+    size_t kept = 0;
+    for (const Action& a : s.actions) kept += std::find(keep.begin(), keep.end(), a.total) != keep.end();
+    if (kept == s.actions.size()) continue;  // nothing to take out
+    if (!kept) {
+      err = "prune_nodes would leave a decision with no actions";
+      return false;
+    }
+    std::vector<int32_t> k = keep;
+    std::sort(k.begin(), k.end());
+    auto& slot = made[{key.first, k}];
+    if (!slot) {
+      prune_copies.push_back(prune_copy(s, &k));
+      // index the copy after everything else: GNode::anode reaches it like any other action node
+      std::vector<ActionNode*> stack{prune_copies.back().get()};
+      while (!stack.empty()) {
+        ActionNode* x = stack.back();
+        stack.pop_back();
+        x->id = static_cast<int32_t>(anodes.size());
+        anodes.push_back(x);
+        for (auto it = x->children.rbegin(); it != x->children.rend(); ++it) stack.push_back(it->get());
+      }
+      slot = prune_copies.back().get();
+    }
+    prune_at[key] = slot;
+  }
+  return true;
+}
+
 bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
   cfg = c;
   nodes.clear();
@@ -801,6 +881,8 @@ bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
     }
   }
   index_action_tree(aroot.get(), anodes);
+  base_anodes = static_cast<uint32_t>(anodes.size());
+  if (!build_prune_copies(err)) return false;
   fill_term_pay();
 
   bool iso = (bl == 3 && cfg.iso_flop) || (bl == 4 && cfg.iso_turn);

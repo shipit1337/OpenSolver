@@ -35,6 +35,7 @@ struct ActionNode {
   std::vector<Action> actions;       // Decision only; same order as children
   std::vector<std::unique_ptr<ActionNode>> children;  // Decision: per action. Chance: exactly 1.
   int32_t id = -1;                   // dense index assigned after building
+  int32_t orig = -1;                 // a pruned copy (GameTree prune variants): the id of the node it copies
 
   // Out-of-line, defined once in action_tree.cpp (#216). The node is recursive through `children`,
   // so an implicit destructor is instantiated in every TU that destroys one, and under PGO those

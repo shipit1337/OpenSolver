@@ -1260,6 +1260,98 @@ void Upi::register_node_commands() {
   H["show_hand_lines"] = [this](const Args& a) { return cmd_show_hand_lines(a); };
   H["calc_ev"] = [this](const Args& a) { return cmd_calc_ev(a, false); };
   H["calc_ev_pp"] = [this](const Args& a) { return cmd_calc_ev(a, true); };
+  // Bulk helpers for tools/simplify.py (extensions; one round trip instead of one per node).
+  // first_bet_nodes P N [raises]: every decision node of player P on the street with N board cards where
+  // nobody has bet yet on that street (with "raises": where P faces a bet and has two or more raise sizes),
+  // each internal node once (isomorphic runouts are not repeated). A line per
+  // node: "<id>|<board>|<inv OOP> <inv IP> <dead>|<P's investment after each action>".
+  H["first_bet_nodes"] = [this](const Args& a) {
+    if (a.size() < 2) throw CmdError{"incorrect or missing argument"};
+    require_tree();
+    const int p = player_arg(a[0]);
+    const size_t ncards = static_cast<size_t>(std::stoi(a[1]));
+    const bool raises = a.size() > 2 && a[2] == "raises";
+    if (a.size() > 2 && !raises) throw CmdError{"incorrect or missing argument"};
+    TreePause np(pause_requests_, tree_mu_, pause_cv_, pause_mu_);
+    std::string s;
+    std::vector<uint8_t> seen(tree_->nodes.size(), 0);
+    std::function<void(const NodeRef&)> rec = [&](const NodeRef& r) {
+      if (r.board.size() > ncards || seen[r.node]) return;
+      seen[r.node] = 1;
+      const GNode& n = tree_->nodes[r.node];
+      if (n.kind == ANodeKind::Decision) {
+        const ActionNode& an = tree_->an(n);
+        std::vector<NodeRef> kids;
+        for (auto& act : an.actions) {
+          const std::string lab = action_label(an, act);
+          if (lab == "f") continue;
+          kids.push_back(resolve(r.id + ":" + lab));
+        }
+        bool want = false;
+        if (r.board.size() == ncards && n.player == p) {
+          if (!raises) {
+            want = an.inv[0] == an.inv[1];
+          } else if (an.inv[p] < an.inv[1 - p]) {
+            int nraise = 0;  // facing a bet with two or more raise sizes to choose from
+            for (auto& act : an.actions) {
+              const std::string lab = action_label(an, act);
+              if (lab == "f") continue;
+              if (tree_->an(tree_->nodes[resolve(r.id + ":" + lab).node]).inv[p] > an.inv[1 - p]) ++nraise;
+            }
+            want = nraise >= 2;
+          }
+        }
+        if (want) {
+          s += r.id + "|";
+          for (int c : r.board) s += card_str(c) + " ";
+          s += "|" + std::to_string(an.inv[0]) + " " + std::to_string(an.inv[1]) + " " + std::to_string(an.dead) + "|";
+          for (auto& act : an.actions) {
+            const std::string lab = action_label(an, act);
+            if (lab == "f") { s += std::to_string(an.inv[p]) + " "; continue; }
+            s += std::to_string(tree_->an(tree_->nodes[resolve(r.id + ":" + lab).node]).inv[p]) + " ";
+          }
+          s += "\n";
+        }
+        for (auto& k : kids) rec(k);
+      } else if (n.kind == ANodeKind::Chance) {
+        const ChanceInfo& ci = tree_->chances[n.aux];
+        for (uint8_t c : ci.cards) rec(resolve(r.id + ":" + card_str(PERM_CARD[r.frame][c])));
+      }
+    };
+    rec(resolve("r:0"));
+    if (!s.empty()) s.pop_back();
+    return s;
+  };
+  // node_evs P id...: P's average EV in chips at each node (reach x compatible opponent mass weighted, as
+  // calc_ev_pp's "EV:" line), one number per node on one line.
+  H["node_evs"] = [this](const Args& a) {
+    if (a.size() < 2) throw CmdError{"incorrect or missing argument"};
+    const int p = player_arg(a[0]);
+    TreePause np(pause_requests_, tree_mu_, pause_cv_, pause_mu_);
+    std::string s;
+    std::vector<float> r0, r1, mass, cfv;
+    for (size_t i = 1; i < a.size(); ++i) {
+      NodeRef r = resolve(a[i]);
+      if (r.pseudo_root) r = resolve("r:0");
+      ensure_recalced(r);
+      node_reach(r, r0, r1);
+      const float* rp = p == 0 ? r0.data() : r1.data();
+      const float* ro = p == 0 ? r1.data() : r0.data();
+      const int Hp = tree_->num_hands(p);
+      mass.assign(Hp, 0.0f);
+      cfv.assign(Hp, 0.0f);
+      solver_->compat_mass(p, ro, mass.data());
+      solver_->walk(Walk::Evaluate, r.node, p, rp, ro, cfv.data());
+      double num = 0, den = 0;
+      for (int h = 0; h < Hp; ++h) {
+        if (!(mass[h] > 0)) continue;
+        num += static_cast<double>(rp[h]) * cfv[h];
+        den += static_cast<double>(rp[h]) * mass[h];
+      }
+      s += pfmt("%f", den > 0 ? num / den : 0.0) + " ";
+    }
+    return s;
+  };
   H["calc_eq"] = [this](const Args& a) { return cmd_calc_eq(a, false, false); };
   H["calc_eq_pp"] = [this](const Args& a) { return cmd_calc_eq(a, true, false); };
   H["calc_eq_node"] = [this](const Args& a) { return cmd_calc_eq(a, false, true); };
@@ -1628,6 +1720,61 @@ void Upi::register_node_commands() {
     auto v = parse_floats(a, 1);
     for (uint32_t ni : line_nodes(a[0])) set_inc(ni, v);
     return std::string("set_incentives_line ok!");
+  };
+  // set_incentives_nodes id k v1..vk id k v1..vk ...: set_incentives_node for many nodes in one command
+  // (an extension for tools/simplify.py).
+  H["set_incentives_nodes"] = [this, set_inc](const Args& a) {
+    TreePause np(pause_requests_, tree_mu_, pause_cv_, pause_mu_);
+    size_t i = 0;
+    while (i < a.size()) {
+      if (i + 1 >= a.size()) throw CmdError{"incorrect or missing argument"};
+      NodeRef r = resolve(a[i]);
+      if (r.pseudo_root) throw CmdError{"incorrect node"};
+      const size_t k = static_cast<size_t>(std::stoul(a[i + 1]));
+      if (i + 2 + k > a.size()) throw CmdError{"incorrect or missing argument"};
+      std::vector<std::string> vals(a.begin() + static_cast<long>(i + 2), a.begin() + static_cast<long>(i + 2 + k));
+      set_inc(r.node, parse_floats(vals, 0));
+      i += 2 + k;
+    }
+    return std::string("set_incentives_nodes ok!");
+  };
+  // prune_nodes id k f1..fk id k f1..fk ... (extension): f = 1 keeps the node's action, 0 takes it out with its
+  // subtree. Unlike an incentive, which leaves the action in the tree and only stops it being played, the next
+  // build_tree builds the tree without it, on that node's board only, so its rows are never allocated. The list
+  // stays until clear_prune or a change to the board, pot, stack, isomorphism or lines.
+  H["prune_nodes"] = [this](const Args& a) {
+    require_tree();
+    auto prune = cfg_.prune;  // committed only if every entry is good
+    if (cfg_.prune_base != tree_->base_anodes) prune.clear();
+    size_t i = 0;
+    while (i < a.size()) {
+      if (i + 1 >= a.size()) throw CmdError{"incorrect or missing argument"};
+      NodeRef r = resolve(a[i]);
+      if (r.pseudo_root) throw CmdError{"incorrect node"};
+      const GNode& n = tree_->nodes[r.node];
+      if (n.kind != ANodeKind::Decision) throw CmdError{"incorrect node"};
+      const ActionNode& an = *tree_->anodes[n.anode];
+      const size_t k = static_cast<size_t>(std::stoul(a[i + 1]));
+      if (k != an.actions.size() || i + 2 + k > a.size()) throw CmdError{"incorrect or missing argument"};
+      std::vector<int32_t> keep;
+      for (size_t j = 0; j < k; ++j)
+        if (a[i + 2 + j] != "0") keep.push_back(an.actions[j].total);
+      if (keep.empty()) throw CmdError{"prune_nodes would leave a decision with no actions"};
+      prune[{an.orig >= 0 ? an.orig : an.id, tree_->dec_board[n.aux]}] = std::move(keep);
+      i += 2 + k;
+    }
+    cfg_.prune = std::move(prune);
+    cfg_.prune_base = tree_->base_anodes;
+    return std::string("prune_nodes ok!");
+  };
+  H["clear_prune"] = [this](const Args&) {
+    cfg_.prune.clear();
+    return std::string("clear_prune ok!");
+  };
+  // show_prune: the nodes listed for the next build, and the decisions the current tree built pruned
+  H["show_prune"] = [this](const Args&) {
+    return "listed " + std::to_string(cfg_.prune.size()) + "\npruned " +
+           std::to_string(tree_ ? tree_->pruned_nodes : 0);
   };
   H["show_incentives"] = [this](const Args& a) {
     if (a.empty()) throw CmdError{"incorrect or missing argument"};

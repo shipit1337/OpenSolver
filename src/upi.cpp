@@ -355,6 +355,7 @@ std::string Upi::dispatch(const std::string& cmd, const Args& args, bool& is_exi
       "combo_lock_node", "combo_unlock_all", "dump_tree", "eliminate_path", "estimate_rebuild_tree", "explo_partial", "go",
       "load_all_nodes", "lock_node", "node_count", "rebuild_tree", "set_icm", "set_strategy", "show_children",
       "show_effective_stack", "show_incentives", "show_locked_combos", "show_node", "show_strategy",
+      "first_bet_nodes", "node_evs", "set_incentives_nodes", "restart_discount",
       "show_strategy_pp", "show_win_evs", "solve_all_splits", "solve_partial", "unlock_all", "unlock_node"};
   if (!tree_ && needs_tree.count(cmd)) require_tree();
   // These change (or read) state the solving thread uses mid-iteration: run them between iterations,
@@ -883,7 +884,12 @@ void Upi::solver_thread_main(double seconds, long long steps, std::shared_ptr<Su
             while (solver_->strategy_average_step(static_cast<int>(next_average - discount_restart_)).weight == 0.f)
               ++next_average;
           }
-          next_report_ = auto_sched_.next(tick, st.exploitability, accuracy > 0 ? target : 0.0, reset_t, next_average);
+          // In ticks since the DCFR clock restarted: after restart_discount (tools/simplify.py's warm starts)
+          // the tree's count is in the hundreds, and gaps scaled to it overshot a target by many iterations.
+          const long long base_t = sub ? 0 : discount_restart_;
+          next_report_ = base_t + auto_sched_.next(tick - base_t, st.exploitability, accuracy > 0 ? target : 0.0,
+                                                   reset_t > 0 ? reset_t - base_t : 0,
+                                                   next_average > 0 ? next_average - base_t : 0);
         }
       }
       if (limit) {
@@ -1482,6 +1488,7 @@ void Upi::register_commands() {
     return std::string("set_always_recalc ok!");
   };
   H["set_isomorphism"] = [this](const Args& a) {
+    cfg_.prune.clear();  // prune_nodes belongs to the tree it was given on
     cfg_.iso_flop = arg_int(a, 0, "flop") != 0;
     cfg_.iso_turn = a.size() > 1 ? arg_int(a, 1, "turn") != 0 : false;
     return std::string("set_isomorphism ok!");
@@ -1540,6 +1547,19 @@ void Upi::register_commands() {
       if (avg_delay_ != 32) solver_->set_average_sampling(AverageSampling::Dense);
     }
     return std::string("set_avg_delay ok!");
+  };
+  // restart_discount (extension, tools/simplify.py): restart the DCFR discount clock and the strategy average
+  // from the next iteration, keeping the regrets, as a change of payoff does (apply_payoff). For a solve that
+  // goes on after an edit that changes the game, such as incentives switching sizes on or off: the regrets
+  // carry the last solve over (a warm start), while the average forgets the play of the game before the edit,
+  // which otherwise held the exploitability up for hundreds of iterations (DCFR's late weights are near 1).
+  H["restart_discount"] = [this](const Args&) {
+    require_tree();
+    TreePause tp(pause_requests_, tree_mu_, pause_cv_, pause_mu_);
+    cached_root_stats_.reset();
+    if (tree_->iterations > 0) solver_->set_average_sampling(AverageSampling::Dense);
+    discount_restart_ = tree_->iterations;
+    return std::string("restart_discount ok!");
   };
   // show_avg_delay (extension): the current set_avg_delay. The viewer's fast preview compares
   // strategy averages across iterations and must not compare across the reset at n + 1.
@@ -1620,6 +1640,7 @@ void Upi::register_commands() {
   // Chip amounts are whole numbers parsed like C's atoi, as in Pio 3.10 (probed): "61.7" is 61,
   // "1e1" is 1. set_eff_stack and set_pot take anything; add_line and friends need a leading digit.
   H["set_eff_stack"] = [this](const Args& a) {
+    cfg_.prune.clear();  // prune_nodes belongs to the tree it was given on
     if (a.empty()) throw CmdError{"incorrect or missing argument"};
     // Pio 3.10.1 (probe 19): 0..65535 (fractions truncate); a negative, larger or non-numeric value is this
     // error and leaves the stack as it was.
@@ -1633,6 +1654,7 @@ void Upi::register_commands() {
     return std::string("set_eff_stack ok!");
   };
   H["set_board"] = [this](const Args& a) {
+    cfg_.prune.clear();  // prune_nodes belongs to the tree it was given on
     // Pio clears the board on a bad set_board (show_tree_params then says "board: not set").
     std::vector<int> b;
     if (a.size() != 1 || !parse_cards(a[0], b) || b.size() < 3 || b.size() > 5) {
@@ -1643,6 +1665,7 @@ void Upi::register_commands() {
     return std::string("set_board ok!");
   };
   H["set_pot"] = [this](const Args& a) {
+    cfg_.prune.clear();  // prune_nodes belongs to the tree it was given on
     // Pio: only the given values change; fewer than two is an error, but they are still applied. Each value
     // must be 0..65535: the first one outside stops it with this error, the earlier ones applied (probe 19).
     for (size_t i = 0; i < 3 && i < a.size(); ++i) {
@@ -1707,12 +1730,14 @@ void Upi::register_commands() {
     });
   };
   auto cut_line = [this, is_prefix](const std::vector<int32_t>& l) {
+    cfg_.prune.clear();  // prune_nodes belongs to the tree it was given on
     auto& add = cfg_.lines.add;
     add.erase(std::remove_if(add.begin(), add.end(), [&](const std::vector<int32_t>& x) { return is_prefix(l, x); }),
               add.end());
     cfg_.lines.remove.push_back(l);
   };
   H["add_line"] = [this, parse_line, is_prefix](const Args& a) {
+    cfg_.prune.clear();  // prune_nodes belongs to the tree it was given on
     auto line = parse_line(a);
     // a line given again after remove_line / force_line took it out comes back (Pio re-adds it)
     auto& rm = cfg_.lines.remove;
@@ -1796,6 +1821,7 @@ void Upi::register_commands() {
     return std::string("force_line ok!");
   };
   H["clear_lines"] = [this](const Args&) {
+    cfg_.prune.clear();  // prune_nodes belongs to the tree it was given on
     cfg_.lines.clear();
     return std::string("clear_lines ok!");
   };
