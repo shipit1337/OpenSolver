@@ -40,6 +40,11 @@ DEFAULT_DB = {
 }
 
 
+def _clean_path(p) -> str:
+    """A path as typed or pasted: Windows' "Copy as path" wraps it in quotes."""
+    return str(p or "").strip().strip('"').strip("'").strip()
+
+
 def _safe_name(name: str) -> str:
     return "".join(c if c.isalnum() or c in "-_ " else "_" for c in name).strip() or "profile"
 
@@ -154,6 +159,8 @@ class SimplifyService:
                 sb.texture_matches(rule.get("when", {}), sb.texture("AsKd2c"))
         except ValueError as e:
             raise vsrv.SolverError(str(e))
+        db["spot"] = _clean_path(db.get("spot"))
+        db["flops"] = _clean_path(db.get("flops"))
         self._write_db(db)
         return {"ok": True}
 
@@ -175,13 +182,20 @@ class SimplifyService:
         file's #Key#Value headers), for the profile editor's menus. Empty when no spot file is set."""
         db = self.database()
         out = {st: {"bet": [], "raise": []} for st in ("flop", "turn", "river")}
-        spot = db.get("spot")
+        out["error"] = None
+        spot = _clean_path(db.get("spot"))
         if not spot:
+            out["error"] = "No spot file is set in the Database card."
             return out
+        path = os.path.join(self.ws, spot)
         try:
-            with open(os.path.join(self.ws, spot)) as fh:
+            with open(path) as fh:
                 cfg = sb.simplify.tb.parse_config(fh.read())
-        except (OSError, ValueError):
+        except OSError:
+            out["error"] = f"Spot file not found: {path}"
+            return out
+        except ValueError as e:
+            out["error"] = f"Couldn't read the tree in {path}: {e}"
             return out
         for i, street in enumerate(("flop", "turn", "river")):
             bets, raises = [], []
@@ -200,7 +214,51 @@ class SimplifyService:
                 num = sorted((x for x in xs if x.replace(".", "", 1).isdigit()), key=float)
                 return num + [x for x in xs if x not in num]
             out[street] = {"bet": order(bets), "raise": order(raises)}
+        if not any(out[st]["bet"] for st in ("flop", "turn", "river")):
+            out["error"] = f"No #Key#Value bet sizes (e.g. #FlopConfig.BetSize#33,75) in {path}"
         return out
+
+    def spot_files(self, _b=None):
+        """Spot files near the workspace and the package (and the usual OpenSolverBench folders), for the
+        Spot file menu: .txt/.cfg files whose first few KB hold a #...Config.BetSize# tree line."""
+        home = os.path.expanduser("~")
+        roots = [self.ws, os.path.dirname(os.path.dirname(HERE)), os.path.dirname(HERE),
+                 os.path.join(home, "Documents", "OpenSolverBench"),
+                 os.path.join(home, "OneDrive", "Documents", "OpenSolverBench"),
+                 os.path.join(home, "OneDrive", "Documents", "Custom Solver")]
+        found, seen, budget = [], set(), [4000]
+        skip = {"node_modules", ".git", "__pycache__", "results", "flops", "static"}
+
+        def walk(d, depth):
+            try:
+                entries = sorted(os.scandir(d), key=lambda e: e.name.lower())
+            except OSError:
+                return
+            for e in entries:
+                budget[0] -= 1
+                if budget[0] < 0 or len(found) >= 60:
+                    return
+                if e.is_dir(follow_symlinks=False):
+                    if depth < 4 and e.name not in skip and not e.name.startswith("."):
+                        walk(e.path, depth + 1)
+                elif e.name.lower().endswith((".txt", ".cfg")):
+                    p = os.path.abspath(e.path)
+                    if p in seen:
+                        continue
+                    seen.add(p)
+                    try:
+                        if e.stat().st_size > 400_000:
+                            continue
+                        with open(p, errors="replace") as fh:
+                            head = fh.read(8192)
+                    except OSError:
+                        continue
+                    if "Config.BetSize#" in head or "ConfigIP.BetSize#" in head:
+                        found.append(p)
+        for r in roots:
+            if r and os.path.isdir(r):
+                walk(r, 0)
+        return {"files": found}
 
     def plan(self, _b=None):
         db = self.database()
@@ -274,7 +332,7 @@ class SimplifyService:
             raise vsrv.SolverError("POST required")
         b = vsrv.need_body(body) if body else {}
         ops = {"/profile": self.save_profile, "/profile_delete": self.delete_profile,
-               "/database": self.save_database, "/plan": self.plan, "/run": self.run, "/stop": self.stop}
+               "/database": self.save_database, "/spots": self.spot_files, "/plan": self.plan, "/run": self.run, "/stop": self.stop}
         if sub in ops:
             return 200, ops[sub](b)
         return 404, {"error": "unknown endpoint"}

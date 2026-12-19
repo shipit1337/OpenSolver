@@ -1596,3 +1596,5 @@ button.pf-card-head { padding: 0; border: 0; background: transparent; }
 .sp-szchip.on { background: var(--accent, #3b82f6); border-color: var(--accent, #3b82f6); color: #fff; }
 .sp-szchip.add { opacity: .7; }
 .sp-street > .btn.tiny { align-self: flex-start; width: auto; }
+.sp-spot-pick { margin-top: 6px; width: 100%; font-size: 12px; }
+.sp-warn { margin: 6px 0 10px; padding: 8px 10px; border-radius: 6px; background: rgba(245, 158, 11, .14); border: 1px solid rgba(245, 158, 11, .5); font-size: 12px; line-height: 1.4; }

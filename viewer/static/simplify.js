@@ -466,6 +466,9 @@ function renderProfile() {
   nm.appendChild(el("span", "", "Name"));
   nm.appendChild(input(prof.name, (v) => { prof.name = v; }, "BTN SRP standard"));
   box.appendChild(nm);
+  const err = st && st.tree_sizes && st.tree_sizes.error;
+  if (err) box.appendChild(el("p", "sp-warn", "The size menus are empty: " + err +
+    " Pick your spot file under Database > Spot file and the menus fill with the tree's sizes."));
   for (const s of STREETS) box.appendChild(renderStreet(s));
 }
 
@@ -540,6 +543,7 @@ async function refresh(full = false) {
     db.textures = db.textures || [];
     db.sides = db.sides || ["IP", "OOP"];
     fillDbForm();
+    fillSpotPicker().catch(() => {});
     renderRules();
     fillProfilePicker();
   }
@@ -555,7 +559,28 @@ export function showSimplify(on) {
   }
 }
 
+/** Fill the Spot file menu with spot files the server found near the package and benchmark folders. */
+async function fillSpotPicker() {
+  const s = $("sp-spot-pick");
+  const files = (await post("/api/simplify/spots", {})).files || [];
+  s.replaceChildren(new Option(files.length ? "Spot files found on this PC..." : "No spot files found nearby: type the path above", ""));
+  for (const f of files) s.appendChild(new Option(f, f));
+}
+
+/** Save the database after the spot file changed, then reload the tree's sizes into the profile editor. */
+async function spotChanged() {
+  try { await saveDb(); } catch (e) { fail(e); }
+}
+
 export function initSimplify() {
+  $("sp-spot-pick").onchange = () => {
+    const v = $("sp-spot-pick").value;
+    if (!v) return;
+    $("sp-spot").value = v;
+    $("sp-spot-pick").value = "";
+    spotChanged();
+  };
+  $("sp-spot").onchange = () => spotChanged();
   $("sp-add-rule").onclick = () => { db.textures.push({ when: {}, profiles: {} }); renderRules(); };
   $("sp-save-db").onclick = () => saveDb().catch(fail);
   for (const s of SIDES) $("sp-side-" + s).onchange = () => { readDbForm(); renderRules(); };
