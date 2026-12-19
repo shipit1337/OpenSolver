@@ -36,14 +36,21 @@ A *database* file names the tree, the flops, the texture rules and where results
                   "save": "no_rivers"}}             # or "full" (every street; large) or false
 A side a matching rule doesn't name falls through to the next rule, then to default_profiles.
 
-Texture conditions (all optional, all must hold; any value can be a list meaning "one of these"):
+A rule's "when" is a condition object (every condition in it must hold: AND) or a list of objects (any one
+of them: OR); objects can also hold "any": [...] / "all": [...] / "not": {...} to nest. Examples:
+    {"broadways": 2, "suits": "two_tone"}                       double broadway AND two-tone
+    [{"high": "K"}, {"high": "Q", "suits": "rainbow"}]          K-high, OR Q-high AND rainbow
+    {"high": ["K", "Q"], "suits": "rainbow"}                    (K-high OR Q-high) AND rainbow
+
+Texture conditions (all optional; any value can be a list meaning "one of these"):
     suits        "rainbow" | "two_tone" | "monotone"
     paired       true / false (any pair on the flop, trips included)
     trips        true / false
     high         the top card's rank, e.g. "A" or ["K", "Q"]
     high_min / high_max   the top card at least / at most this rank ("T")
     low_max      every card at most this rank ("9": a low board)
-    broadways    how many cards are T or higher (0-3)
+    broadways    how many cards are T or higher (0-3); 2 is "double broadway"
+    broadways_min   at least this many
     connected    true: three ranks within a five-card window (a straight possible with two cards);
                  false: not
     gutters      how many distinct straights two hole cards can make on the flop (0 for K72)
@@ -124,10 +131,24 @@ def _one_of(v):
     return v if isinstance(v, list) else [v]
 
 
-def texture_matches(cond: dict, tex: dict) -> bool:
+def texture_matches(cond, tex: dict) -> bool:
+    """`cond` is a condition object (every key must hold: AND), or a list of them (any one: OR). Inside an
+    object, "any": [...] and "all": [...] nest further, so (K-high) OR (Q-high AND rainbow) is
+    [{"high": "K"}, {"high": "Q", "suits": "rainbow"}]."""
+    if isinstance(cond, list):
+        return any(texture_matches(c, tex) for c in cond)
     for k, v in cond.items():
         if k == "not":
             if texture_matches(v, tex):
+                return False
+        elif k == "any":
+            if not any(texture_matches(c, tex) for c in v):
+                return False
+        elif k == "all":
+            if not all(texture_matches(c, tex) for c in v):
+                return False
+        elif k == "broadways_min":
+            if tex["broadways"] < int(v):
                 return False
         elif k in ("suits", "paired", "trips", "connected", "broadways", "gutters"):
             if tex[k] not in _one_of(v):

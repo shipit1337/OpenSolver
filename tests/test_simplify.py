@@ -51,6 +51,14 @@ def test_textures():
     check(B.texture("5h4d3c")["gutters"] == 3 and B.texture("As2d3c")["connected"], "wheel windows count")
     check(B.texture_matches({"high_min": "T", "not": {"paired": True}}, B.texture("Ks7d2c")), "high_min and not")
     check(not B.texture_matches({"low_max": "9"}, B.texture("Ks7d2c")), "low_max: a K is not low")
+    either = [{"high": "K"}, {"high": "Q", "suits": "rainbow"}]
+    check(B.texture_matches(either, B.texture("Ks7s2c")), "OR: K-high two-tone matches the K branch")
+    check(B.texture_matches(either, B.texture("Qs7d2c")) and not B.texture_matches(either, B.texture("Qs7s2c")),
+          "OR: Q-high only with rainbow")
+    check(B.texture_matches({"broadways": 2, "suits": "two_tone"}, B.texture("KsQs4d")) and
+          not B.texture_matches({"broadways": 2, "suits": "two_tone"}, B.texture("KsQd4c")), "double broadway AND two-tone")
+    check(B.texture_matches({"any": [{"paired": True}, {"suits": "monotone"}], "high_max": "9"}, B.texture("9s9d4c")),
+          "nested any inside an AND")
     db = {"sides": ["IP", "OOP"],
           "textures": [{"when": {"suits": "monotone"}, "profiles": {"IP": "mono"}},
                        {"when": {"paired": True}, "profiles": {"IP": "paired", "OOP": "paired oop"}}],
