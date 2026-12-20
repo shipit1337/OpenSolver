@@ -802,6 +802,13 @@ def check_prune_nodes(u):
     u.cmd("clear_prune")
     u.cmd("build_tree")
     check(len(kids("r:0:c")) == 3 and u.cmd("show_prune").split()[3] == "0", "clear_prune: the next build is whole")
+    # a river node is keyed by its turn card too: 2s-then-3s and 3s-then-2s are different nodes on the same cards
+    for c in ("free_tree", "set_board KhQs7d", "clear_lines", "add_line 0 0 0 0 0 50", "add_line 0 0 0 0 0 75", "build_tree",
+              "prune_nodes r:0:c:c:2s:c:c:3s:c 3 0 1 1", "build_tree"):
+        u.cmd(c)
+    check(len(kids("r:0:c:c:2s:c:c:3s:c")) == 2 and len(kids("r:0:c:c:3s:c:c:2s:c")) == 3,
+          "prune_nodes on a river node leaves the same cards in the other order alone")
+    u.cmd("clear_prune")
 
 
 def check_calc_ev_zero_reach(u):

@@ -85,11 +85,13 @@ struct GameConfig {
   RiverSizing river_sizing = RiverSizing::Full;
   bool geometric_turns = false;    // with Smart rivers, one bet and one raise on the turn too (simplify_turns)
   std::set<std::vector<int32_t>> rare_lines;  // with Smart rivers, lines pruned for the flop solve (prune_rare)
-  // prune_nodes (extension): per decision of the action tree (its id) on one board (its card mask), the
+  // prune_nodes (extension): per decision of the action tree (its id) on one board (its card mask, with the
+  // turn card in the top byte when the river is out: GameTree::prune_key_of), the
   // actions it keeps, by their totals; the build gives that node, on that board only, a copy of its action
   // subtree without the others. prune_base is the action tree's node count the ids belong to.
   std::map<std::pair<int32_t, uint64_t>, std::vector<int32_t>> prune;
   uint32_t prune_base = 0;
+  bool prune_mask_only = false;  // a list saved before the turn byte (Dec 19 2026 builds): keys are the card mask alone
   bool preflop = false;            // preflop tree (board empty): lines are preflop lines
   std::vector<Schematic> schematics;
   std::vector<SubsetFlop> subset;  // used only when schematics are attached (full preflop tree)
@@ -410,6 +412,10 @@ class GameTree {
   void decode_rows(const GNode& n, const Q* q, float s, float* out) const;
   // Per decision (GNode::aux): the board's cards at the node. Hands sharing one are never dealt there.
   std::vector<uint64_t> dec_board;
+  // Per decision: the turn card + 1 when the river is dealt too (0 otherwise). With dec_board it tells two river
+  // nodes on the same cards apart when the turn and river came in the other order (prune_key).
+  std::vector<uint8_t> dec_turn;
+  static uint64_t prune_key_of(uint64_t mask, uint8_t turn) { return mask | (uint64_t(turn) << 56); }
 
   size_t node_size(const GNode& n) const { return static_cast<size_t>(n.num_children) * hands[n.player].size(); }
   // Read access: returns the node's A*H values (direct pointer, or decoded into scratch).

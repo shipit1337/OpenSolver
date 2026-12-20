@@ -1745,7 +1745,7 @@ void Upi::register_node_commands() {
   H["prune_nodes"] = [this](const Args& a) {
     require_tree();
     auto prune = cfg_.prune;  // committed only if every entry is good
-    if (cfg_.prune_base != tree_->base_anodes) prune.clear();
+    if (cfg_.prune_base != tree_->base_anodes || cfg_.prune_mask_only) prune.clear();
     size_t i = 0;
     while (i < a.size()) {
       if (i + 1 >= a.size()) throw CmdError{"incorrect or missing argument"};
@@ -1760,11 +1760,13 @@ void Upi::register_node_commands() {
       for (size_t j = 0; j < k; ++j)
         if (a[i + 2 + j] != "0") keep.push_back(an.actions[j].total);
       if (keep.empty()) throw CmdError{"prune_nodes would leave a decision with no actions"};
-      prune[{an.orig >= 0 ? an.orig : an.id, tree_->dec_board[n.aux]}] = std::move(keep);
+      prune[{an.orig >= 0 ? an.orig : an.id, GameTree::prune_key_of(tree_->dec_board[n.aux], tree_->dec_turn[n.aux])}] =
+          std::move(keep);
       i += 2 + k;
     }
     cfg_.prune = std::move(prune);
     cfg_.prune_base = tree_->base_anodes;
+    cfg_.prune_mask_only = false;
     return std::string("prune_nodes ok!");
   };
   H["clear_prune"] = [this](const Args&) {

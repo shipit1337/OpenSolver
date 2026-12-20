@@ -375,7 +375,8 @@ void write_config(Writer& w, const GameConfig& c, const PayoffModel& pm, const s
   // readers stop at the flags and ignore it; with it they would build the unpruned tree, so they refuse
   // the rows' size rather than misread them.
   if (!c.prune.empty()) {
-    w.put(c.prune_base);
+    // the top bit marks keys with the turn byte (GameTree::prune_key_of); saves without it are mask-only
+    w.put(c.prune_base | (c.prune_mask_only ? 0u : 0x80000000u));
     w.put(static_cast<uint32_t>(c.prune.size()));
     for (const auto& [key, keep] : c.prune) {
       w.put(key.first);
@@ -488,8 +489,11 @@ void read_config(Reader& r, GameConfig& c, PayoffModel& pm, std::vector<std::str
   bfloat_regrets = (flags & kConfigBfloatRegrets) != 0;
   fp16_sums = (flags & kConfigFp16Sums) != 0;
   c.prune.clear();
+  c.prune_mask_only = false;
   if (r.p == r.end) return;
   c.prune_base = r.get<uint32_t>();
+  c.prune_mask_only = !(c.prune_base & 0x80000000u);
+  c.prune_base &= 0x7fffffffu;
   const uint32_t np = r.get<uint32_t>();
   for (uint32_t i = 0; i < np; ++i) {
     const int32_t id = r.get<int32_t>();

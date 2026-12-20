@@ -489,7 +489,10 @@ struct Filler {
   void fill(uint32_t idx, const ActionNode* an, std::vector<int>& board) {
     if (!g.prune_at.empty() && an->kind == ANodeKind::Decision) {
       // prune_nodes: this decision on this board keeps only some actions: its pruned copy stands in
-      auto it = g.prune_at.find({an->orig >= 0 ? an->orig : an->id, board_mask(board)});
+      auto it = g.prune_at.find({an->orig >= 0 ? an->orig : an->id,
+                                 GameTree::prune_key_of(board_mask(board),
+                                                        g.cfg.prune_mask_only || board.size() < 5
+                                                            ? uint8_t(0) : static_cast<uint8_t>(board[3] + 1))});
       if (it != g.prune_at.end()) {
         an = it->second;
         ++g.pruned_nodes;
@@ -519,6 +522,7 @@ struct Filler {
       case ANodeKind::Decision: {
         n.aux = static_cast<uint32_t>(g.num_decisions++);
         g.dec_board.push_back(board_mask(board));
+        g.dec_turn.push_back(static_cast<uint8_t>(board.size() >= 5 ? board[3] + 1 : 0));
         n.num_children = static_cast<uint16_t>(an->children.size());
         g.round_key.push_back(static_cast<uint32_t>(g.node_floats));
         g.node_floats += an->children.size() * g.hands[an->player].size();
@@ -756,6 +760,7 @@ bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
   storage_compact = 0;
   compact_rows = false;
   dec_board.clear();
+  dec_turn.clear();
   incomplete = false;
 
   int bl = static_cast<int>(cfg.board.size());
@@ -1126,7 +1131,7 @@ uint64_t GameTree::memory_bytes_for(bool compress, bool with_preds, bool compact
   // Predictive CFR's `preds` is never compressed and is allocated after the build, so the
   // pre-allocation check has to be told about it (#98).
   if (with_preds || !preds.empty()) b += storage_floats * sizeof(float);
-  b += nodes.size() * sizeof(GNode) + dec_board.size() * sizeof(uint64_t) + round_key.size() * sizeof(uint32_t);
+  b += nodes.size() * sizeof(GNode) + dec_board.size() * sizeof(uint64_t) + dec_turn.size() + round_key.size() * sizeof(uint32_t);
   b += chances.size() * (sizeof(ChanceInfo) + 64);
   for (auto& s : showdowns)
     b += (s.ent[0].size() + s.ent[1].size()) * sizeof(SdEntry) + (s.groups[0].size() + s.groups[1].size()) * 4 +
