@@ -1193,7 +1193,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .rl-card.off .rl-bar { background: none; box-shadow: inset 0 0 0 1px var(--border); }
 button.rl-card:hover .rl-bar { box-shadow: 0 0 0 2px var(--text); }
 button.rl-card.end { cursor: default; }
-#view-drill, #view-settings { overflow-y: auto; }
+#view-drill, #view-settings, #view-simplify, #view-jobs { overflow-y: auto; }
 .drill-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 20px; max-width: 1200px; margin: 16px auto; padding: 0 24px; }
 .drill-settings { align-self: start; }
 #drill-setup-summary { padding: 8px 0; color: var(--text-2); cursor: pointer; }

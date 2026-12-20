@@ -374,13 +374,20 @@ CARD_CONDS = {
 }
 
 
-def card_conditions_match(when, board: list[str]) -> bool:
+def card_conditions_match(when, board: list[str], facing: str | None = None) -> bool:
     """`when` ({key: value} all must hold, or a list of those: any) against the node's newest card. Keys:
-    CARD_CONDS; "card" takes the ranks ("AKQ"); the others true (or false: must not hold)."""
+    CARD_CONDS; "card" takes the ranks ("AKQ"); the others true (or false: must not hold). On a raise node,
+    "facing": ["27", "45"] holds when the bet (or raise) faced is one of those tree sizes ("a" the all-in);
+    `facing` is that size at the node (facing_size), None where there is none."""
     if isinstance(when, list):
-        return any(card_conditions_match(w, board) for w in when)
+        return any(card_conditions_match(w, board, facing) for w in when)
     before, card = board[:-1], board[-1]
     for key, val in (when or {}).items():
+        if key == "facing":
+            want = {_norm_size(v) for v in (val if isinstance(val, (list, tuple)) else [val])}
+            if facing is None or _norm_size(facing) not in want:
+                return False
+            continue
         if key not in CARD_CONDS:
             raise ValueError(f"unknown turn/river condition {key!r}")
         if key == "card":
@@ -390,6 +397,28 @@ def card_conditions_match(when, board: list[str]) -> bool:
         elif rule_matches({"when": CARD_CONDS[key]}, before, card) != bool(val):
             return False
     return True
+
+
+def facing_size(cfg, node, street: str) -> str | None:
+    """The tree size of the bet (or raise) the node's player faces, as the config writes it ("45", "a" for
+    the all-in): the opponent's bet sizes (and leads) when facing a bet, its raise sizes when facing a raise,
+    the one nearest the faced amount as % of the pot (raises as % of the pot after calling, like the config)."""
+    p = node.player
+    mine, faced = node.inv[p], node.inv[1 - p]
+    if faced <= mine:
+        return None
+    if faced >= cfg.stack:
+        return "a"
+    pct = (faced - mine) * 100.0 / (node.dead + 2 * mine)
+    sc = cfg.street(STREETS.index(street), 1 - p)
+    specs = sc.raise_ if current_street_bets(node.id) >= 2 else list(sc.bet) + list(getattr(sc, "donk", []) or [])
+    nums = []
+    for t in _spec_texts(specs):
+        try:
+            nums.append((abs(float(t) - pct), t))
+        except ValueError:
+            pass
+    return min(nums)[1] if nums else None
 
 
 def previous_street_line(node_id: str) -> str | None:
@@ -1003,11 +1032,12 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
             # a value may carry turn/river card rules: {"size": "70", "card_rules": [{"when": {...}, "size": "a"}]}
             path_r = dict(st.get("raise_paths") or {})
 
-            def raise_pick(v, board):
+            def raise_pick(v, n):
                 if not isinstance(v, dict):
                     return _norm_size(v)
+                faced = facing_size(cfg, n, street)
                 for cr in v.get("card_rules") or []:
-                    if card_conditions_match(cr.get("when", {}), board) and cr.get("size"):
+                    if card_conditions_match(cr.get("when", {}), n.board, faced) and cr.get("size"):
                         return _norm_size(cr["size"])
                 return _norm_size(v["size"]) if v.get("size") else None
             rcands = raise_candidates(cfg, st, street, player) if mode != "full" else []
@@ -1017,7 +1047,7 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                 rfix = {}
                 for n in rnodes:
                     p = node_path(n.id, player)
-                    pick = raise_pick(path_r[p], n.board) if p in path_r else None
+                    pick = raise_pick(path_r[p], n) if p in path_r else None
                     if pick and pick != "all":
                         rfix[n.id] = pick
                     elif str(current_street_bets(n.id)) in fixed_r:

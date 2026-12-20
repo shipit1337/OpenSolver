@@ -275,6 +275,10 @@ def line_defs_json() -> list[dict]:
             for k, v in LINE_DEFS.items()]
 
 
+def _has_facing(when) -> bool:
+    return any("facing" in g for g in (when if isinstance(when, list) else [when or {}]))
+
+
 def card_lines(line: str) -> bool:
     """A full turn or river line: its rules test the street's new card (simplify.CARD_CONDS), not the flop."""
     return bool(PATH_RE.match(line)) and path_kind(line)[0] != "flop"
@@ -308,6 +312,31 @@ def line_entries(db: dict, flop: str, side: str) -> list[tuple[str, dict, str]]:
             shown = (f"{len(rules)} card rule{'s' if len(rules) != 1 else ''}, else " if rules else "") + \
                 (default or "default") + (" rangebet" if entry.get("force") else "")
             out.append((line, entry, shown))
+            continue
+        if kind == "raise" and any(_has_facing(r.get("when", {})) for r in block.get("rules", [])):
+            # "facing" depends on the node, not the flop: the flop part is settled here, the rules that still
+            # need the faced size travel to the solve (in order; the first rule with no facing part ends it)
+            node_rules, size = [], default
+            for r in block.get("rules", []):
+                if not r.get("size"):
+                    continue
+                left = []
+                for g in (r.get("when") if isinstance(r.get("when"), list) else [r.get("when") or {}]):
+                    if texture_matches({k: v for k, v in g.items() if k != "facing"}, tex):
+                        left.append({"facing": g["facing"]} if "facing" in g else None)
+                if None in left:  # a row with no facing part matched this flop: every node takes this size
+                    size = str(r["size"]).replace(" ", "")
+                    break
+                if left:
+                    node_rules.append({"when": left if len(left) > 1 else left[0],
+                                       "size": str(r["size"]).replace(" ", "")})
+            if not node_rules and not size:
+                continue
+            entry = {"size": size or ""}
+            if node_rules:
+                entry["card_rules"] = node_rules
+            out.append((line, entry, (f"{len(node_rules)} facing rule{'s' if len(node_rules) != 1 else ''}, else "
+                                      if node_rules else "") + (size or "all sizes")))
             continue
         hit = next((r for r in block.get("rules", [])
                     if r.get("size") and texture_matches(r.get("when", {}), tex)), None)
@@ -455,7 +484,9 @@ def check_size_rules(db: dict) -> None:
             if card_lines(line):  # an unknown condition raises now
                 simplify.card_conditions_match(r.get("when", {}), ["As", "Kd", "2c", "3h"])
             else:
-                texture_matches(r.get("when", {}), texture("AsKd2c"))
+                w = r.get("when", {})
+                texture_matches([{k: v for k, v in g.items() if k != "facing"}
+                                 for g in (w if isinstance(w, list) else [w or {}])], texture("AsKd2c"))
 
 
 # ----- profiles -----------------------------------------------------------------------------------------------

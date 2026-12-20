@@ -49,6 +49,23 @@ const CARD_CONDS = [
   { key: "card", label: "Card is", values: RANKS.map((r) => [r, r]), multi: true },
 ];
 let activeConds = CONDS;   // the flop's texture conditions, or CARD_CONDS on a turn/river line
+
+/** On a raise line: "Facing bet size", the opponent's tree sizes for the bet (or raise) being raised. A
+ * line like XR faces a bet; BR (bet, then raise after being raised) faces a raise. */
+function facingCond(d) {
+  if (!/^[XBCR]+(-[XBCR]+)*$/.test(d.line)) return null;
+  const code = d.line.split("-").pop();
+  const facesRaise = /[BR]/.test(code.slice(0, -1));
+  const opp = scopePos === "IP" ? "OOP" : "IP";
+  const kind = facesRaise ? "raise" : "bet";
+  const sizes = posSizes(d.street, kind, opp).slice();
+  if (!sizes.includes("a")) sizes.push("a");
+  const sym = facesRaise ? "R" : "B";
+  return {
+    key: "facing", label: facesRaise ? "Facing raise size" : "Facing bet size", multi: true,
+    values: sizes.map((v) => [v, v === "a" ? "All-in" : sym + v]),
+  };
+}
 const condOf = (k) => activeConds.find((c) => c.key === k);
 
 function valueLabel(c, v) {
@@ -432,6 +449,8 @@ function renderRules() {
   // turn and river lines (written out in full) test the new card; the flop and older line names test the flop
   const byCard = !!(d && d.street !== "flop" && /^[XBCR]+(-[XBCR]+)+$/.test(d.line));
   activeConds = byCard ? CARD_CONDS : CONDS;
+  const fc = d && d.kind === "raise" ? facingCond(d) : null;
+  if (fc) activeConds = [fc, ...activeConds];
   $("sp-default-label").textContent = byCard ? `Or else (every other ${d.street} card)` : "Every other flop";
   const notSolved = (!db.sides.includes(scopePos) ? ` ${scopePos} isn't ticked under Database > Sides, so these rules won't run until it is.` : "") +
     ((db.method || {})[scopePos] === "best" && d && d.street !== "river"
