@@ -34,6 +34,10 @@ all-in) per node. Both compare the simplified player's EV at the node under each
 hands' EVs weighted by reach x compatible opponent combos (the solver's `node_evs`, as calc_ev_pp's EV line), after
 a search solve with only that candidate allowed. Isomorphic runouts share one node.
 On the turn and river every runout is a node of its own, so the choice can differ card by card.
+With a solver that has prune_nodes the search is staged: each street is settled on its own tree, the streets
+before it pruned to the choices made and the streets after it cut to a stand-in for both players (one bet size
+near "stand_in" % of the pot, default 66, raises all-in only). The final solve then runs on the real tree with
+every choice pruned out ("prune": false keeps the switched-off sizes in, masked).
 
 A protocol rule may also name "line": "aggressor" / "caller" / "checked" (how the previous street went for
 the simplified player; a "caller" rule enables OOP leads into the aggressor), "bets": N (bets and raises on
@@ -53,7 +57,18 @@ A protocol profile picks a size from the street's new card without solving:
      ]}
 Every rule may set "not": true to invert it.
 
-Bets only: the simplified player's raises keep the config's sizes.
+Fixed sizes by line (any street mode, "full" included; tools/simplify_batch.py writes them from the Simplify
+view's per-line texture rules):
+    "line_sizes": [{"line": "aggressor", "bets": 1, "size": "75"}, ...]   first-bet nodes on the street whose
+        previous street went that way get exactly that size ("x": check only); "line": "any" is every node
+        (the flop bet); "force": true makes it a range bet (no check). Other nodes follow the street's mode.
+    {"path": "B-X-B", "size": "27,150"}   a line_sizes entry may name the exact line instead (node_path's
+        notation); the size may be a scheme ("27,150": those sizes only) or "all" (the tree's own sizes).
+    "raise_paths": {"XC-XR": "70"}   the raise size on an exact raise line.
+    "default_size": "45"   ("full" streets) every other first-bet node of the player bets only that size
+        (or checks); nodes where it isn't one of the tree's sizes keep them all.
+    "raise_sizes": {"1": "75", "2": "a"}   the raise size at nodes facing that many bets on the street
+        (1 raise, 2 re-raise, 3 4-bet); the size must be one of the tree's raise sizes.
 """
 
 from __future__ import annotations
@@ -143,6 +158,8 @@ class Upi:
         return resp
 
     def close(self):
+        if self.proc is None or self.proc.poll() is not None:
+            return
         try:
             self.proc.stdin.write("exit\n")
             self.proc.stdin.flush()
@@ -187,14 +204,6 @@ def set_masks(upi: Upi, masks: dict[str, list[float]]):
     for i in range(0, len(items), CHUNK):
         upi.cmd("set_incentives_nodes " + " ".join(
             f"{nid} {len(m)} " + " ".join(f"{x:g}" for x in m) for nid, m in items[i:i + CHUNK]))
-
-
-def prune_masks(upi: Upi, masks: dict[str, list[float]]):
-    """List each node's switched-off actions (negative incentives) for the next build_tree to leave out."""
-    items = [(nid, m) for nid, m in masks.items() if any(x < 0 for x in m)]
-    for i in range(0, len(items), CHUNK):
-        upi.cmd("prune_nodes " + " ".join(
-            f"{nid} {len(m)} " + " ".join("0" if x < 0 else "1" for x in m) for nid, m in items[i:i + CHUNK]))
 
 
 def node_scores(upi: Upi, player: int, ids: list[str]) -> dict[str, float]:
@@ -335,9 +344,52 @@ def rule_matches(rule: dict, before: list[str], card: str) -> bool:
     elif kind == "connector_straight_completes":
         hit = (not _straight_possible(ranks_before, connector=True)
                and _straight_possible(ranks_after, connector=True))
+    elif kind == "middle_straight_completes":  # a straight topping at 9 to K becomes possible
+        mid = [set(range(lo, lo + 5)) for lo in range(3, 8)]
+        hit = not _straight_possible(ranks_before, mid) and _straight_possible(ranks_after, mid)
+    elif kind == "low_straight_completes":  # a wheel to 8-high straight becomes possible
+        low = [set(range(lo, lo + 5)) for lo in range(0, 3)] + [{12, 0, 1, 2, 3}]
+        hit = not _straight_possible(ranks_before, low) and _straight_possible(ranks_after, low)
+    elif kind == "four_flush":  # the board (with this card) has four or more cards of one suit
+        suits = suits_before + [s]
+        hit = max(suits.count(x) for x in "cdhs") >= 4
+    elif kind == "four_straight":  # four board ranks inside one straight: a one-card straight is possible
+        hit = any(len(w & ranks_after) >= 4 for w in _straight_windows())
     else:
         raise ValueError(f"unknown protocol rule {kind!r}")
     return hit != bool(rule.get("not", False))
+
+
+# turn/river card conditions (the Simplify view's turn and river rules): key -> protocol rule kind
+CARD_CONDS = {
+    "flush_completes": "flush_completes",            # the card brings a third card of a suit
+    "broadway_straight": "broadway_straight_completes",  # T-A straight becomes possible
+    "middle_straight": "middle_straight_completes",  # 9- to K-high straight becomes possible
+    "low_straight": "low_straight_completes",        # wheel to 8-high straight becomes possible
+    "overcard": "overcard",                          # higher than every card before it
+    "board_pairs": "board_pairs",                    # pairs a card already on the board
+    "four_flush": "four_flush",                      # the board has four cards of a suit
+    "four_straight": "four_straight",                # four board cards to a straight (one-card straight)
+    "card": "card",                                  # its rank is one of "ranks" ("AK")
+}
+
+
+def card_conditions_match(when, board: list[str]) -> bool:
+    """`when` ({key: value} all must hold, or a list of those: any) against the node's newest card. Keys:
+    CARD_CONDS; "card" takes the ranks ("AKQ"); the others true (or false: must not hold)."""
+    if isinstance(when, list):
+        return any(card_conditions_match(w, board) for w in when)
+    before, card = board[:-1], board[-1]
+    for key, val in (when or {}).items():
+        if key not in CARD_CONDS:
+            raise ValueError(f"unknown turn/river condition {key!r}")
+        if key == "card":
+            ranks = "".join(map(str, val)) if isinstance(val, (list, tuple)) else str(val)
+            if not rule_matches({"when": "card", "ranks": ranks}, before, card):
+                return False
+        elif rule_matches({"when": CARD_CONDS[key]}, before, card) != bool(val):
+            return False
+    return True
 
 
 def previous_street_line(node_id: str) -> str | None:
@@ -375,6 +427,83 @@ def previous_street_bets(node_id: str) -> int | None:
     return sum(a.startswith("b") for a in streets[-1]) if streets else None
 
 
+def current_street_bets(node_id: str) -> int:
+    """How many bets and raises the node's own street has had so far: at a node facing a bet, 1 means a
+    raise decision (R / XR), 2 a re-raise after being raised (BF), 3 a 4-bet (RF / XRF)."""
+    parts = node_id.split(":")[2:]
+    cur = []
+    for t in parts:
+        if len(t) == 2 and t[0].upper() in RANKS and t[1].lower() in "cdhs":
+            cur = []
+        else:
+            cur.append(t)
+    return sum(a.startswith("b") for a in cur)
+
+
+def node_path(node_id: str, player: int) -> str:
+    """The node's line in the trainer docs' notation, from `player`'s side: one code per street, hyphens
+    between streets, made of that player's own actions (X check, B bet, C call, R raise), ending with the
+    decision at the node (B for a bet, R for a raise when facing one). E.g. IP after a called flop bet and a
+    called turn bet, on the river: "B-B-B"; OOP check-raising the turn after check-calling the flop: "XC-XR"."""
+    parts = node_id.split(":")[2:]
+    streets = [[]]
+    for t in parts:
+        if len(t) == 2 and t[0].upper() in RANKS and t[1].lower() in "cdhs":
+            streets.append([])
+        else:
+            streets[-1].append(t)
+    codes, pending = [], False
+    for acts in streets:
+        code, pending = "", False
+        for i, a in enumerate(acts):
+            if a.startswith("b"):
+                sym, pending = ("R" if pending else "B"), True
+            else:
+                sym = "C" if pending else "X"
+                pending = False
+            if i % 2 == player:
+                code += sym
+        codes.append(code)
+    codes[-1] += "R" if pending else "B"
+    return "-".join(codes)
+
+
+def path_is_lead(path: str, player: int) -> bool:
+    """An OOP bet line whose previous street OOP called: a lead into the aggressor (a donk bet)."""
+    p = path.split("-")
+    return player == 0 and len(p) > 1 and p[-2].endswith("C") and p[-1] == "B"
+
+
+def _sizes(s) -> list[str]:
+    """A size entry as a list: "75" -> ["75"], a scheme "27,150" -> ["27", "150"]."""
+    return [x.strip() for x in str(s).split(",") if x.strip()]
+
+
+def line_entry_matches(entry: dict, node_id: str, player: int = 0) -> bool:
+    """A street's "line_sizes" entry applies at this first-bet node: {"path": "B-X-B", ...} names the line
+    exactly (see node_path); the older {"line": "any"|"aggressor"|"caller"|"checked", "bets": N?} looks at
+    the previous street only."""
+    if "path" in entry:
+        return node_path(node_id, player) == entry["path"]
+    line = entry.get("line", "any")
+    if line != "any" and previous_street_line(node_id) != line:
+        return False
+    if "bets" in entry and previous_street_bets(node_id) != int(entry["bets"]):
+        return False
+    return True
+
+
+def _size_key(s: str):
+    try:
+        return (0, float(s), s)
+    except ValueError:  # geometric / multiplier sizes keep their place after the percentages
+        return (1, 0.0, s)
+
+
+def _spec_texts(specs) -> list[str]:
+    return ["a" if sp.kind == "allin" else sp.text for sp in specs]
+
+
 def protocol_size(profile: dict, board: list[str], node_id: str = "") -> str:
     """The first rule that matches wins, else the default. A rule may also name "line": "aggressor",
     "caller" or "checked" (how the previous street went for this player) and "bets": N (the bets and
@@ -391,6 +520,73 @@ def protocol_size(profile: dict, board: list[str], node_id: str = "") -> str:
         if "when" not in rule or rule_matches(rule, before, card):
             return str(rule["size"])
     return str(profile["default"])
+
+
+# ----- pruning ------------------------------------------------------------------------------------------------
+# The solver's tree is made of card-free lines (add_line amounts), shared by every runout. A size switched off
+# at every runout of a line can come out of the tree; one that some runouts still use has to stay (masked off
+# at the others).
+
+def _is_card(t: str) -> bool:
+    return len(t) == 2 and t[0].upper() in RANKS and t[1].lower() in "cdhs"
+
+
+def id_history(node_id: str) -> tuple[int, ...]:
+    """A node id's actions as add_line amounts (each action's total investment by its player)."""
+    inv, actor, out = [0, 0], 0, []
+    for t in node_id.split(":")[2:]:
+        if _is_card(t):
+            actor = 0
+            continue
+        amt = int(t[1:]) if t.startswith("b") else max(inv)
+        inv[actor] = amt
+        out.append(amt)
+        actor = 1 - actor
+    return tuple(out)
+
+
+def blocked_everywhere(known: dict, masks: dict) -> set[tuple[tuple[int, ...], int]]:
+    """(line, bet amount) pairs switched off at every listed node of that line (every runout)."""
+    groups: dict[tuple, list[str]] = {}
+    for nid in known:
+        groups.setdefault(id_history(nid), []).append(nid)
+    out = set()
+    for hist, nids in groups.items():
+        off = None
+        for nid in nids:
+            m = masks.get(nid)
+            if m is None:
+                off = set()
+                break
+            here = {a for a, x in zip(known[nid], m) if x < 0}
+            off = here if off is None else off & here
+            if not off:
+                break
+        for a in off or ():  # a check or call never matches: prune_lines only looks at bets and raises
+            out.add((hist, a))
+    return out
+
+
+def prune_lines(lines: list[list[int]], pruned: set) -> list[list[int]]:
+    """The tree's lines without any pruned bet or raise (and what follows it)."""
+    cands = set()
+    for line in lines:
+        inv, actor, acted, hist = [0, 0], 0, False, []
+        for amt in line:
+            aggressive = amt > max(inv)
+            if aggressive and (tuple(hist), amt) in pruned:
+                break
+            hist.append(amt)
+            if aggressive:
+                cands.add(tuple(hist))
+                inv[actor] = amt
+                actor, acted = 1 - actor, True
+            else:
+                closes = inv[1 - actor] > inv[actor] or acted
+                inv[actor] = amt
+                actor, acted = (0, False) if closes else (1 - actor, True)
+    prefixes = {c[:n] for c in cands for n in range(1, len(c))}
+    return sorted((list(c) for c in cands if c not in prefixes), key=lambda l: " ".join(map(str, l)))
 
 
 # ----- the pipeline -------------------------------------------------------------------------------------------
@@ -433,8 +629,50 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
     for street in STREETS[STREETS.index(first_street):]:
         st = streets.get(street, {"mode": "full"})
         mode = st.get("mode", "full")
-        if mode == "full":
+        line_sizes = st.get("line_sizes") or []
+        fixed_raises = (st.get("raise_sizes") or {}) or (st.get("raise_paths") or {})
+        if mode == "full" and not line_sizes and not fixed_raises and not st.get("default_size"):
             continue
+        # a lead into the aggressor (donk): an old "caller" entry or a path whose previous street OOP called
+        is_caller = lambda e: player == 0 and (e.get("line") == "caller" or path_is_lead(e.get("path", ""), 0))
+        # the sizes the entries name (schemes split into their sizes; "x" check and "all" add none)
+        entry_sizes = lambda es: [z for e in es
+                                  for sz in [e.get("size") or ""] + [cr.get("size") or "" for cr in e.get("card_rules") or []]
+                                  for z in _sizes(sz) if z.lower() not in ("x", "all")]
+        if mode == "full":
+            # the street keeps the tree's sizes; only the fixed sizes by line (and raises) are imposed
+            si = STREETS.index(street)
+            sc0 = cfg.street(si, player)
+            # the tree's own sizes, which the nodes no line size settles keep (masked back to them)
+            st = dict(st, _keep_bet=_spec_texts(sc0.bet), _keep_donk=_spec_texts(sc0.donk) if player == 0 else [])
+            plans[street] = (mode, [], st, False)
+            if not line_sizes:
+                continue
+            forced = entry_sizes(e for e in line_sizes if not is_caller(e))
+            allsz = _spec_texts(sc0.bet) + forced
+            sizes = sorted({s for s in allsz if s.lower() not in ("a", "allin", "x")}, key=_size_key)
+            allin = any(s.lower() in ("a", "allin") for s in allsz)
+            cname = street.capitalize() + "Config" + ("IP" if player == 1 else "")
+            overrides[f"{cname}.BetSize"] = ", ".join(sizes + (["a"] if allin else []))
+            if player == 0:
+                caller = entry_sizes(e for e in line_sizes if is_caller(e))
+                orig = _spec_texts(sc0.donk)
+                dz = orig + caller
+                dsizes = sorted({s for s in dz if s.lower() not in ("a", "allin", "x")}, key=_size_key)
+                dallin = any(s.lower() in ("a", "allin") for s in dz)
+                overrides[f"{cname}.DonkBetSize"] = ", ".join(dsizes + (["a"] if dallin else []))
+                # leads the tree didn't have before are offered only where a line size asks for them
+                plans[street] = (mode, [], st, bool(caller) and not orig)
+            continue
+        sc0 = cfg.street(STREETS.index(street), player)
+        tree_bets = _spec_texts(sc0.bet)
+        if mode == "auto" and st.get("sizes") == "tree":  # find the best size: every size the tree has here
+            st = dict(st, sizes=tree_bets)
+        # "all" in a line entry: the tree's own sizes there, so they stay in the tree and can be masked back to
+        if any(z.lower() == "all" for e in line_sizes
+               for z in [str(e.get("size") or "")] + [str(c.get("size") or "") for c in e.get("card_rules") or []]):
+            st = dict(st, _keep_bet=tree_bets, _keep_donk=_spec_texts(sc0.donk) if player == 0 else [])
+            line_sizes = line_sizes + [{"size": ",".join(tree_bets), "_never": True}]
         if mode == "auto":
             cands = [[str(s)] for s in st["sizes"]]
         elif mode == "schemes":
@@ -449,16 +687,22 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
             st = dict(st, profile_data=prof)
         else:
             raise ValueError(f"{street}: unknown mode {mode!r}")
-        plans[street] = (mode, cands, st)
-        sizes = sorted({s for c in cands for s in c if s.lower() not in ("a", "allin", "x")}, key=float)
-        allin = any(s.lower() in ("a", "allin") for c in cands for s in c)
+        forced = entry_sizes(line_sizes)
+        allsz = [s for c in cands for s in c] + forced
+        sizes = sorted({s for s in allsz if s.lower() not in ("a", "allin", "x")}, key=_size_key)
+        allin = any(s.lower() in ("a", "allin") for s in allsz)
         cname = street.capitalize() + "Config" + ("IP" if player == 1 else "")
         overrides[f"{cname}.BetSize"] = ", ".join(sizes + (["a"] if allin else []))
+        donk_added = False
         if player == 0:  # OOP's leads into the previous aggressor use DonkBetSize when it is set
             # a protocol with a "caller" rule asks for those leads (donk bets) even where the config has none
             donk_rules = mode == "protocol" and any(r.get("line") == "caller" for r in st["profile_data"].get("rules", []))
+            caller_line = any(is_caller(e) and entry_sizes([e]) for e in line_sizes)
+            orig_donk = bool(tb.parse_config(spot_text).street(STREETS.index(street), 0).donk)
             overrides[f"{cname}.DonkBetSize"] = overrides[f"{cname}.BetSize"] if (
-                donk_rules or tb.parse_config(spot_text).street(STREETS.index(street), 0).donk) else ""
+                donk_rules or caller_line or orig_donk) else ""
+            donk_added = caller_line and not (donk_rules or orig_donk)
+        plans[street] = (mode, cands, st, donk_added)
 
     header = []
     for line in spot_text.splitlines():
@@ -476,26 +720,96 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                     removed=tuple(cfg.removed_lines), extra=tuple(cfg.extra_lines))
     lines = tb.build_lines(cfg, start)
 
-    upi = Upi(exe, verbose)
     result = {"player": spec["player"], "choices": {}, "timings": {}}
-    try:
-        for l in setup:
-            upi.cmd(l)
-        for l in tb.format_lines(lines):
-            upi.cmd(l)
-        if spec.get("threads"):
-            upi.cmd(f"set_threads {spec['threads']}")
-        def build():
-            upi.cmd("build_tree")
-            for extra in spec.get("after_build", []):  # e.g. "set_rake 0.05 40"
-                upi.cmd(extra)
-            if spec.get("algorithm"):
-                upi.cmd(f"set_algorithm {spec['algorithm']}")
-            upi.cmd(f"set_info_freq {spec.get('info_freq', 'auto')}")
-            result["tree_memory"] = upi.cmd("estimate_tree").strip()
+    known = {}        # node id -> its action amounts, for every node listed
+    last_masks = {}   # node id -> the incentives last set there (what the solver holds now)
 
-        build()
-        final_masks = {}  # every node's chosen sizes, for pruning the final tree
+    def start_solver(tree_lines):
+        u = Upi(exe, verbose)
+        for l in setup:
+            u.cmd(l)
+        for l in tb.format_lines(tree_lines):
+            u.cmd(l)
+        if spec.get("threads"):
+            u.cmd(f"set_threads {spec['threads']}")
+        u.cmd("build_tree")
+        for extra in spec.get("after_build", []):  # e.g. "set_rake 0.05 40"
+            u.cmd(extra)
+        if spec.get("algorithm"):
+            u.cmd(f"set_algorithm {spec['algorithm']}")
+        u.cmd(f"set_info_freq {spec.get('info_freq', 'auto')}")
+        return u
+
+    def prune_rebuild(u, masks):
+        """Drop every action switched off in `masks` (node by node, board by board) and build the tree again."""
+        u.cmd("clear_prune")
+        items = [(nid, m) for nid, m in masks.items() if any(x < 0 for x in m)]
+        for i in range(0, len(items), CHUNK):
+            u.cmd("prune_nodes " + " ".join(
+                f"{nid} {len(m)} " + " ".join("0" if x < 0 else "1" for x in m) for nid, m in items[i:i + CHUNK]))
+        u.cmd("build_tree")
+        for extra in spec.get("after_build", []):
+            u.cmd(extra)
+        if spec.get("algorithm"):
+            u.cmd(f"set_algorithm {spec['algorithm']}")
+        u.cmd(f"set_info_freq {spec.get('info_freq', 'auto')}")
+        return len(items)
+
+    def stage_lines(street):
+        """The tree for settling `street`: the streets up to it as planned, every later street cut to a stand-in
+        for both players (one bet size near 2/3 pot, raises all-in only, no leads), so the search is small."""
+        si = STREETS.index(street)
+        ov = {}
+        for later in STREETS[si + 1:]:
+            li = STREETS.index(later)
+            for who in (0, 1):
+                cname = later.capitalize() + "Config" + ("IP" if who == 1 else "")
+                bets = [b for b in _spec_texts(cfg.street(li, who).bet)]
+                nums = [b for b in bets if _size_key(b)[0] == 0 and b.lower() not in ("a",)]
+                targets = spec.get("stand_in", 66)
+                targets = targets if isinstance(targets, list) else [targets]
+                picks = sorted({min(nums, key=lambda b: abs(float(b) - float(t))) for t in targets}, key=float)
+                stand = ",".join(picks) if nums else (bets[0] if bets else "")
+                ov[f"{cname}.BetSize"] = stand
+                ov[f"{cname}.RaiseSize"] = "a"
+                ov[f"{cname}.DonkBetSize"] = ""
+        rows = [l for l in text.splitlines()
+                if not (l.startswith("#") and l.count("#") >= 2 and l.split("#")[1] in ov)]
+        rows += [f"#{k}#{v}" for k, v in ov.items() if v]
+        c = tb.parse_config("\n".join(rows) + "\n")
+        return tb.build_lines(c, tb.Node(STREETS.index(first_street), (0, 0), tb.OOP, False, None,
+                                         removed=tuple(c.removed_lines), extra=tuple(c.extra_lines)))
+
+    def set_masks_rec(masks):
+        set_masks(upi, masks)
+        last_masks.update(masks)
+
+    def fbn(player_, ncards, raises=False):
+        nodes = first_bet_nodes(upi, player_, ncards, raises)
+        for n in nodes:
+            known[n.id] = n.amounts
+        return nodes
+
+    upi = Upi.__new__(Upi)  # replaced below; keeps `finally` safe if the first start fails
+    upi.proc = None
+    try:
+        # Staged search: each street is settled on its own tree, the streets before it cut to the choices
+        # made (prune_nodes) and the streets after it cut to a stand-in for both players (one bet size near 2/3
+        # pot, raises all-in only). Tested against searching the whole tree: the same or better EV for the
+        # simplified player on every flop tried, 3-5x faster. Needs a solver with prune_nodes; an older one
+        # searches the whole tree as before.
+        staged = any(p[0] != "full" for p in plans.values())  # only runs that search need it
+        if staged:
+            probe = Upi(exe, verbose)
+            try:
+                probe.cmd("show_prune")
+            except UpiError:
+                staged = False
+            probe.close()
+        stage_full = False
+        done_ids = set()
+        if not staged:
+            upi = start_solver(lines)
         search_acc = float(spec.get("search_accuracy", 1.0))
 
         # street by street: the nodes, a mask per candidate, then the choice; bets first, then raises
@@ -503,7 +817,7 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
             """Search solves, one per candidate, then each node's best candidate by the player's EV."""
             scores = {nid: [None] * len(cands) for nid in masks}
             for ci, cand in enumerate(cands):
-                set_masks(upi, {nid: (ms[ci] if ms[ci] is not None else next(m for m in ms if m is not None))
+                set_masks_rec({nid: (ms[ci] if ms[ci] is not None else next(m for m in ms if m is not None))
                                 for nid, ms in masks.items() if any(m is not None for m in ms)})
                 t = solve(upi, search_acc, f"{label} search {' '.join(cand)}", verbose)
                 result["timings"][f"{label} {' '.join(cand)}"] = round(t, 2)
@@ -546,58 +860,252 @@ def run(spec: dict, exe: str, verbose: bool = False) -> dict:
                 i = picks.get(node.id)
                 if i is not None and masks[node.id][i] is not None:
                     final[node.id] = masks[node.id][i]
-            set_masks(upi, final)
-            final_masks.update(final)
+            set_masks_rec(final)
             result["choices"][label] = {nid: " ".join(cands[i]) for nid, i in sorted(picks.items()) if i is not None}
+
+        range_bet = set()  # nodes whose fixed line size is a range bet (the check taken away)
+        default_nodes = set()  # nodes no line size settles that take the street's "default_size"
+
+        def forced_for(street, nodes):
+            """The nodes a fixed size by line settles (node id -> size), plus "x" at OOP leads the tree only
+            has because a line size asked for them on other lines."""
+            _, _, st, donk_added = plans[street]
+            out = {}
+            for node in nodes:
+                hit = False
+                for e in st.get("line_sizes") or []:
+                    if line_entry_matches(e, node.id, node.player):
+                        size, force = str(e.get("size") or ""), e.get("force")
+                        # turn/river card rules: the first whose condition the node's new card meets
+                        for cr in e.get("card_rules") or []:
+                            if card_conditions_match(cr.get("when", {}), node.board):
+                                size, force = str(cr.get("size") or ""), cr.get("force")
+                                break
+                        if size:  # "" (no rule hit, no "or else" size): the default size decides
+                            out[node.id] = size
+                            if force:
+                                range_bet.add(node.id)
+                            hit = True
+                        break
+                if not hit:
+                    if donk_added and previous_street_line(node.id) == "caller":
+                        out[node.id] = "x"
+                    elif st.get("default_size"):
+                        out[node.id] = str(st["default_size"])
+                        default_nodes.add(node.id)
+            return out
+
+        def size_mask(node, size, force, st):
+            """The mask for one node's fixed size: one size, a scheme ("27,150": those sizes only), "x" (check
+            only) or "all" (every size the tree itself has there, none that a line added)."""
+            if size.lower() == "all":
+                if "_keep_bet" not in st:
+                    return None
+                lead = player == 0 and st["_keep_donk"] and previous_street_line(node.id) == "caller"
+                try:
+                    return scheme_mask(cfg, node, st["_keep_donk"] if lead else st["_keep_bet"])
+                except (ArithmeticError, ValueError):
+                    return None
+            return scheme_mask(cfg, node, _sizes(size), force)
+
+        def fixed_masks(nodes, fmap, force, label, st):
+            fm = {}
+            skipped_default = []
+            for node in nodes:
+                if node.id in fmap:
+                    m = size_mask(node, fmap[node.id], force or node.id in range_bet, st)
+                    if m is not None:
+                        fm[node.id] = m
+                    elif fmap[node.id].lower() == "all":
+                        pass
+                    elif node.id in default_nodes:
+                        skipped_default.append(node.id)
+                    elif verbose:
+                        print(f"  {label}: {fmap[node.id]} is not a bet at {node.id}; left as the tree has it",
+                              file=sys.stderr)
+            if skipped_default and verbose:
+                print(f"  {label}: the default size isn't a bet at {len(skipped_default)} nodes "
+                      f"(e.g. {skipped_default[0]}); those keep the tree's sizes", file=sys.stderr)
+            return fm
 
         for street in STREETS[STREETS.index(first_street):]:
             if street not in plans:
                 continue
-            mode, cands, st = plans[street]
-            nodes = first_bet_nodes(upi, player, STREET_CARDS[street])
-            if verbose:
-                print(f"{street}: {len(nodes)} decision nodes, {len(cands)} candidates", file=sys.stderr)
+            mode, cands, st, _ = plans[street]
+            if staged:
+                t0 = time.time()
+                upi.close()
+                upi = start_solver(stage_lines(street))
+                if last_masks:
+                    prune_rebuild(upi, last_masks)
+                done_ids = set(last_masks)  # already cut from this tree: not sent again
+                try:
+                    result.setdefault("stage_trees", {})[street] = upi.cmd("estimate_tree").strip()
+                except UpiError:
+                    pass
+                result["timings"][f"{street} stage build"] = round(time.time() - t0, 2)
+                # the final solve always restarts on the real tree with every choice pruned at once: a second
+                # prune on this tree would clear the earlier streets' prunes (clear_prune) and bring them back
+            nodes = fbn(player, STREET_CARDS[street])
             force = bool(st.get("force_bet"))
-            masks = {node.id: [scheme_mask(cfg, node, c, force) for c in cands] for node in nodes}
-            # later streets stay on their first candidate during the search (the cheap tree)
+            fmap = forced_for(street, nodes)
+            rest = [n for n in nodes if n.id not in fmap]
+            if verbose:
+                print(f"{street}: {len(nodes)} decision nodes ({len(fmap)} fixed by line), {len(cands)} candidates",
+                      file=sys.stderr)
+            fm = fixed_masks(nodes, fmap, force, street, st)
+            set_masks_rec(fm)
+            # later streets stay on their first candidate (or their fixed line size) during the search
             for later in STREETS[STREETS.index(street) + 1:]:
-                if later in plans:
+                if later in plans and not staged:
                     later_masks = {}
-                    for node in first_bet_nodes(upi, player, STREET_CARDS[later]):
-                        m = scheme_mask(cfg, node, plans[later][1][0])
+                    lnodes = fbn(player, STREET_CARDS[later])
+                    lf = forced_for(later, lnodes)
+                    for node in lnodes:
+                        if node.id in lf:
+                            m = size_mask(node, lf[node.id], node.id in range_bet, plans[later][2])
+                        elif plans[later][1]:
+                            m = scheme_mask(cfg, node, plans[later][1][0])
+                        else:
+                            m = None
                         if m:
                             later_masks[node.id] = m
-                    set_masks(upi, later_masks)
-            if mode == "protocol":
-                prof = st["profile_data"]
-                picks = {node.id: cands.index([protocol_size(prof, node.board, node.id)]) for node in nodes}
-            else:
-                picks = search_pick(street, nodes, cands, masks, st)
-            apply(street, nodes, cands, masks, picks)
+                    set_masks_rec(later_masks)
+            if rest and mode == "full" and st.get("line_sizes"):
+                # sizes added for a line stay off the other lines: back to what the tree offered there
+                keep = {}
+                for node in rest:
+                    lead = player == 0 and st["_keep_donk"] and previous_street_line(node.id) == "caller"
+                    try:
+                        m = scheme_mask(cfg, node, st["_keep_donk"] if lead else st["_keep_bet"])
+                    except (ArithmeticError, ValueError):  # a size the mask can't price (geometric...)
+                        m = None
+                    if m is not None:
+                        keep[node.id] = m
+                set_masks_rec(keep)
+            if rest and cands:
+                masks = {node.id: [scheme_mask(cfg, node, c, force) for c in cands] for node in rest}
+                if mode == "protocol":
+                    prof = st["profile_data"]
+                    picks = {node.id: cands.index([protocol_size(prof, node.board, node.id)]) for node in rest}
+                else:
+                    picks = search_pick(street, rest, cands, masks, st)
+                apply(street, rest, cands, masks, picks)
+            if fmap:
+                set_masks_rec(fm)
+                # only the nodes the size really applied at (a size that isn't a bet there leaves the tree's)
+                result["choices"].setdefault(street, {}).update({nid: fmap[nid] for nid in sorted(fmap) if nid in fm})
 
-            # raises: one size per node too (facing a bet with two or more raise sizes), picked the same way
-            rcands = raise_candidates(cfg, st, street, player)
-            if len(rcands) >= 2:
-                rnodes = first_bet_nodes(upi, player, STREET_CARDS[street], raises=True)
-                if rnodes:
+            # raises: fixed sizes by how many bets the node faces, then one size per remaining node picked
+            # the same way as the bets (facing a bet with two or more raise sizes)
+            fixed_r = {str(k): _norm_size(v) for k, v in (st.get("raise_sizes") or {}).items()}
+            # raise sizes by exact line ({"XC-XR": "70"}), ahead of the facing-level ones
+            # a value may carry turn/river card rules: {"size": "70", "card_rules": [{"when": {...}, "size": "a"}]}
+            path_r = dict(st.get("raise_paths") or {})
+
+            def raise_pick(v, board):
+                if not isinstance(v, dict):
+                    return _norm_size(v)
+                for cr in v.get("card_rules") or []:
+                    if card_conditions_match(cr.get("when", {}), board) and cr.get("size"):
+                        return _norm_size(cr["size"])
+                return _norm_size(v["size"]) if v.get("size") else None
+            rcands = raise_candidates(cfg, st, street, player) if mode != "full" else []
+            if fixed_r or path_r or len(rcands) >= 2:
+                rnodes = fbn(player, STREET_CARDS[street], raises=True)
+                label = f"{street} raises"
+                rfix = {}
+                for n in rnodes:
+                    p = node_path(n.id, player)
+                    pick = raise_pick(path_r[p], n.board) if p in path_r else None
+                    if pick and pick != "all":
+                        rfix[n.id] = pick
+                    elif str(current_street_bets(n.id)) in fixed_r:
+                        rfix[n.id] = fixed_r[str(current_street_bets(n.id))]
+                if rfix:
+                    rm = {}
+                    for n in rnodes:
+                        if n.id in rfix:
+                            m = raise_mask(cfg, n, rfix[n.id])
+                            if m is not None:
+                                rm[n.id] = m
+                            elif verbose:
+                                print(f"  {label}: no {rfix[n.id]} raise at {n.id}; left as the tree has it",
+                                      file=sys.stderr)
+                    set_masks_rec(rm)
+                rrest = [n for n in rnodes if n.id not in rfix]
+                if rrest and len(rcands) >= 2:
                     if verbose:
-                        print(f"{street} raises: {len(rnodes)} decision nodes, {len(rcands)} candidates",
-                              file=sys.stderr)
-                    rmasks = {node.id: [raise_mask(cfg, node, c) for c in rcands] for node in rnodes}
-                    label = f"{street} raises"
-                    apply(label, rnodes, [[c] for c in rcands], rmasks,
-                          search_pick(label, rnodes, [[c] for c in rcands], rmasks, st))
+                        print(f"{label}: {len(rrest)} decision nodes, {len(rcands)} candidates", file=sys.stderr)
+                    rmasks = {node.id: [raise_mask(cfg, node, c) for c in rcands] for node in rrest}
+                    apply(label, rrest, [[c] for c in rcands], rmasks,
+                          search_pick(label, rrest, [[c] for c in rcands], rmasks, st))
+                if rfix:
+                    result["choices"].setdefault(label, {}).update({nid: rfix[nid] for nid in sorted(rfix)})
 
-        # prune (default): the final tree is built without the switched-off sizes, so they take no memory
-        # and no time. The searches' rows don't carry over to the new tree: the final solve starts afresh.
-        if spec.get("prune", True) and final_masks:
+        if staged and not stage_full:  # the final solve runs on the real tree (every later-street size back), pruned below
+            upi.close()
+            upi = start_solver(lines)
+            done_ids = set()
+        try:  # a solver with prune_nodes drops switched-off actions node by node, board by board
+            upi.cmd("show_prune")
+            node_prune = True
+        except UpiError:
+            node_prune = False
+        if spec.get("prune", True) and last_masks and node_prune:
             t0 = time.time()
+            try:
+                result["tree_memory_before"] = upi.cmd("estimate_tree").strip()
+            except UpiError:
+                pass
             upi.cmd("clear_prune")
-            prune_masks(upi, final_masks)
-            build()
-            pruned = upi.cmd("show_prune").split()
-            result["pruned_nodes"] = int(pruned[-1]) if pruned else 0
-            result["timings"]["prune"] = round(time.time() - t0, 2)
+            items = [(nid, m) for nid, m in last_masks.items() if any(x < 0 for x in m) and nid not in done_ids]
+            for i in range(0, len(items), CHUNK):
+                upi.cmd("prune_nodes " + " ".join(
+                    f"{nid} {len(m)} " + " ".join("0" if x < 0 else "1" for x in m) for nid, m in items[i:i + CHUNK]))
+            upi.cmd("build_tree")
+            for extra in spec.get("after_build", []):
+                upi.cmd(extra)
+            if spec.get("algorithm"):
+                upi.cmd(f"set_algorithm {spec['algorithm']}")
+            upi.cmd(f"set_info_freq {spec.get('info_freq', 'auto')}")
+            shown = upi.cmd("show_prune").split()
+            result["pruned"] = {"nodes_listed": len(items), "pruned": int(shown[-1]) if shown else 0}
+            try:
+                result["tree_memory_after"] = upi.cmd("estimate_tree").strip()
+            except UpiError:
+                pass
+            result["timings"]["prune and rebuild"] = round(time.time() - t0, 2)
+            if verbose:
+                print(f"pruned at {len(items)} nodes: {result.get('tree_memory_before', '?')} -> "
+                      f"{result.get('tree_memory_after', '?')}", file=sys.stderr)
+        elif spec.get("prune", True) and last_masks:
+            # older solver: take out the sizes no runout uses (whole lines), a smaller tree to solve and to save
+            pruned = blocked_everywhere(known, last_masks)
+            small = prune_lines(lines, pruned) if pruned else lines
+            if small != lines:
+                t0 = time.time()
+                upi.close()
+                upi = start_solver(small)
+                block = -2.0 * (cfg.stack + cfg.pot)
+                again = {}
+                for street in STREETS[STREETS.index(first_street):]:
+                    for raises in (False, True):
+                        for n in first_bet_nodes(upi, player, STREET_CARDS[street], raises):
+                            old = last_masks.get(n.id)
+                            if old is None:
+                                continue
+                            off = {a for a, m in zip(known[n.id], old) if m < 0}
+                            m = [block if a in off else 0.0 for a in n.amounts]
+                            if any(m):
+                                again[n.id] = m
+                set_masks(upi, again)
+                result["pruned"] = {"lines_before": len(lines), "lines_after": len(small),
+                                    "actions_removed": len(pruned)}
+                result["timings"]["prune and rebuild"] = round(time.time() - t0, 2)
+                if verbose:
+                    print(f"pruned: {len(pruned)} actions no runout uses; {len(lines)} -> {len(small)} lines",
+                          file=sys.stderr)
         t = solve(upi, float(spec.get("accuracy", 0.3)), "final", verbose)
         result["timings"]["final"] = round(t, 2)
         stats = {}

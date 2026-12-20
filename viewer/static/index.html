@@ -519,12 +519,46 @@
             <button class="btn small primary" id="sp-save-db">Save</button>
           </div>
         </div>
-        <p class="hint">Drag a rule set by its handle to set its priority: the first one that matches a flop picks that
-          side's profile. Conditions in one row must all hold (AND); separate rows are alternatives (OR).</p>
+        <div class="sp-ruleprof">
+          <span class="sp-ruleprof-label">Rule profile</span>
+          <select id="sp-ruleprof"></select>
+          <button class="btn small" id="sp-ruleprof-load" title="Replace this card's rules with the profile's and save">Load</button>
+          <button class="btn small" id="sp-ruleprof-save" title="Save this card's rules (lines, default sizes, river default, method, schemes) under a name">Save as profile…</button>
+          <button class="btn small" id="sp-ruleprof-delete" title="Delete the selected profile">Delete</button>
+        </div>
+        <div class="sp-scope">
+          <label class="field"><span>Position</span>
+            <select id="sp-pos"><option value="IP">IP</option><option value="OOP">OOP</option></select></label>
+          <label class="field sp-scope-line"><span>Line</span><select id="sp-line"></select></label>
+        </div>
+        <p class="hint" id="sp-rules-hint"></p>
         <ol id="sp-rules" class="sp-rules"></ol>
         <div class="sp-default">
-          <b>Every other flop</b>
+          <b id="sp-default-label">Every other flop</b>
           <span id="sp-default-profiles" class="sp-side-picks"></span>
+        </div>
+        <div class="sp-default-sizes">
+          <div><b>Simplification method and default bet size</b>
+            <p class="hint"><b>Protocols</b>: your line rules above, and every bet no rule sets is simplified to the
+              default size (Full tree keeps the tree's sizes; raises no rule sets keep them all). <b>Find the best
+              size</b>: every flop and turn bet and raise gets the one tree size with the best EV (a search solve per
+              size); the flop and turn rules and the default size aren't used. The river menu works with both: by
+              default each river decision takes the best of that position's sizing schemes by EV.</p></div>
+          <div class="field"><span>IP</span><div class="sp-def-row">
+            <select id="sp-method-IP"><option value="protocol">Protocols</option><option value="best">Find the best size</option></select>
+            <select id="sp-defsize-IP"></select>
+            <select id="sp-defriv-IP" title="IP's river default"></select></div></div>
+          <div class="field"><span>OOP</span><div class="sp-def-row">
+            <select id="sp-method-OOP"><option value="protocol">Protocols</option><option value="best">Find the best size</option></select>
+            <select id="sp-defsize-OOP"></select>
+            <select id="sp-defriv-OOP" title="OOP's river default"></select></div></div>
+        </div>
+        <div class="sp-schemes-box">
+          <div class="sp-schemes-head"><b>River sizing schemes</b>
+            <button class="btn small" id="sp-add-scheme">Add scheme</button></div>
+          <p class="hint">Name a set of the tree's river sizes (click a size to add or remove it). The river bet
+            menus list your schemes: a line set to a scheme bets only those sizes (or checks) on the river. Tick IP / OOP for the positions that may use a scheme.</p>
+          <div id="sp-schemes"></div>
         </div>
       </section>
       <section class="card">

@@ -35,7 +35,21 @@ const CONDS = [
   { key: "connected", label: "Connected", values: [[true, "Straight possible"], [false, "No straight"]] },
   { key: "gutters", label: "Straights possible", values: [[0, "0"], [1, "1"], [2, "2"], [3, "3"]], multi: true },
 ];
-const condOf = (k) => CONDS.find((c) => c.key === k);
+// Turn and river lines test the street's new card instead of the flop (tools/simplify.py CARD_CONDS).
+const yesNo = (yes, no) => [[true, yes], [false, no]];
+const CARD_CONDS = [
+  { key: "flush_completes", label: "Flush completes", values: yesNo("Yes (third card of a suit)", "No") },
+  { key: "broadway_straight", label: "Broadway straight completes", values: yesNo("Yes (T-A straight possible)", "No") },
+  { key: "middle_straight", label: "Middling straight completes", values: yesNo("Yes (9- to K-high straight possible)", "No") },
+  { key: "low_straight", label: "Low straight completes", values: yesNo("Yes (wheel to 8-high straight possible)", "No") },
+  { key: "overcard", label: "Overcard", values: yesNo("Yes (higher than every board card)", "No") },
+  { key: "board_pairs", label: "Board pairs", values: yesNo("Yes (pairs a board card)", "No") },
+  { key: "four_flush", label: "4-flush board", values: yesNo("Yes (four cards of a suit on board)", "No") },
+  { key: "four_straight", label: "4-straight board", values: yesNo("Yes (one-card straight possible)", "No") },
+  { key: "card", label: "Card is", values: RANKS.map((r) => [r, r]), multi: true },
+];
+let activeConds = CONDS;   // the flop's texture conditions, or CARD_CONDS on a turn/river line
+const condOf = (k) => activeConds.find((c) => c.key === k);
 
 function valueLabel(c, v) {
   const vs = Array.isArray(v) ? v : [v];
@@ -67,6 +81,25 @@ function pickCondition(anchor, done, start) {
   // below would see the clicked item gone from the page and close the menu
   pop.addEventListener("click", (ev) => ev.stopPropagation());
   const close = () => pop.remove();
+  /** Keep the menu inside the window: below the button, or above it when there's more room there; a menu
+   * taller than the room scrolls inside itself. */
+  function place() {
+    const r = anchor.getBoundingClientRect();
+    const margin = 8;
+    pop.style.left = Math.max(margin, Math.min(r.left, innerWidth - 300)) + "px";
+    pop.style.maxHeight = "none";
+    const h = pop.scrollHeight + 2;
+    const below = innerHeight - r.bottom - 4 - margin;
+    const above = r.top - 4 - margin;
+    if (h <= below || below >= above) {
+      pop.style.top = r.bottom + 4 + "px";
+      pop.style.maxHeight = Math.max(120, below) + "px";
+    } else {
+      const room = Math.max(120, above);
+      pop.style.top = Math.max(margin, r.top - 4 - Math.min(h, room)) + "px";
+      pop.style.maxHeight = room + "px";
+    }
+  }
   const showValues = (c, cur) => {
     pop.replaceChildren(el("div", "sp-pop-head", c.label));
     const sel = new Set((Array.isArray(cur) ? cur : cur === undefined ? [] : [cur]).map(String));
@@ -94,17 +127,24 @@ function pickCondition(anchor, done, start) {
   };
   if (start) showValues(condOf(start.key), start.value);
   else {
-    pop.appendChild(el("div", "sp-pop-head", "Add condition"));
-    for (const c of CONDS) {
+    pop.appendChild(el("div", "sp-pop-head", activeConds === CONDS ? "Add flop condition" : "Add turn/river card condition"));
+    for (const c of activeConds) {
       const o = el("button", "sp-pop-item", c.label);
       o.onclick = () => showValues(c);
       pop.appendChild(o);
     }
   }
-  const r = anchor.getBoundingClientRect();
-  pop.style.left = Math.min(r.left, innerWidth - 300) + "px";
-  pop.style.top = r.bottom + 4 + "px";
   document.body.appendChild(pop);
+  place();
+  // the list's length changes when a category is opened: fit it again
+  new MutationObserver(place).observe(pop, { childList: true });
+  // the page scrolling (not the menu's own list) moves the button away: follow it
+  const follow = (ev) => {
+    if (!document.body.contains(pop)) { removeEventListener("scroll", follow, true); return; }
+    if (!pop.contains(ev.target)) place();
+  };
+  addEventListener("scroll", follow, true);
+  addEventListener("resize", follow);
   setTimeout(() => document.addEventListener("click", function off(ev) {
     if (!pop.contains(ev.target)) { close(); document.removeEventListener("click", off); }
   }), 0);
@@ -148,12 +188,266 @@ function profileSelect(value, allowNext, onChange) {
   return s;
 }
 
+/* Position + Line scope: "" line edits the whole-street profile rules (texture -> profile); a line from the
+   line notation docs edits that decision's size rules (texture -> one size), kept in db.size_rules under
+   "<POS>|<LINE>". tools/simplify_batch.py writes the picked size into that side's profile for each flop. */
+let scopePos = "IP";
+let scopeLine = "B";
+/** This position's lines: the tree's own (every bet/raise decision, written out per street, e.g. "B-X-B"),
+ * or the older fixed list when no spot file is set. */
+function posLines(pos) {
+  const tl = st && st.tree_sizes && st.tree_sizes.lines;
+  if (tl && tl[pos]) return tl[pos].map((d) => ({ ...d, positions: [pos] }));
+  return ((st && st.line_defs) || []).filter((d) => d.positions.includes(pos));
+}
+const lineDef = (l) => posLines(scopePos).find((d) => d.line === l);
+
+function fillLineMenu() {
+  const s = $("sp-line");
+  s.replaceChildren();
+  for (const street of STREETS) {
+    for (const kind of ["bet", "raise"]) {
+      const og = document.createElement("optgroup");
+      og.label = `${street[0].toUpperCase() + street.slice(1)} ${kind === "bet" ? "bets" : "raises"}`;
+      for (const d of posLines(scopePos)) {
+        if (d.street !== street || d.kind !== kind) continue;
+        const o = new Option(d.line, d.line);
+        if (d.adds) o.title = "Not in the tree yet: a size here adds this lead";
+        og.appendChild(o);
+      }
+      if (og.children.length) s.appendChild(og);
+    }
+  }
+  // a line this position doesn't have here (switching IP -> OOP on B with no OOP leads) -> its first line
+  if (![...s.options].some((o) => o.value === scopeLine)) scopeLine = s.options.length ? s.options[0].value : "B";
+  s.value = scopeLine;
+  $("sp-pos").value = scopePos;
+  renderDefaultSizes();
+}
+
+/** A position's own sizes of one kind on a street, as the tree has them (both players' if the server
+ * doesn't split them). */
+const posSizes = (street, kind, pos) => {
+  const t = (st && st.tree_sizes && st.tree_sizes[street]) || {};
+  return t[`${kind}_${pos}`] || t[kind] || [];
+};
+
+/** The Default bet size menus: per position, Full tree or one of that position's bet sizes in the tree. */
+function renderDefaultSizes() {
+  db.default_size = db.default_size || {};
+  for (const pos of ["IP", "OOP"]) {
+    const s = $(`sp-defsize-${pos}`);
+    const sizes = [];
+    for (const street of STREETS) for (const v of posSizes(street, "bet", pos)) if (!sizes.includes(v)) sizes.push(v);
+    sizes.sort((a, b) => (a === "a") - (b === "a") || parseFloat(a) - parseFloat(b));
+    const cur = String(db.default_size[pos] || "");
+    if (cur && !sizes.includes(cur)) sizes.push(cur);
+    s.replaceChildren(new Option("Full tree (all sizes)", ""));
+    for (const v of sizes) s.appendChild(new Option(sizeLabel(v), v));
+    s.value = cur;
+    s.onchange = () => { db.default_size[pos] = s.value; };
+    // how this position is simplified: the protocols (line rules + default size) or a search for the best size
+    db.method = db.method || {};
+    const m = $(`sp-method-${pos}`);
+    m.value = db.method[pos] === "best" ? "best" : "protocol";
+    s.disabled = m.value === "best";
+    s.title = s.disabled ? "Not used: this position finds the best size by EV" : "";
+    m.onchange = () => { db.method[pos] = m.value; renderDefaultSizes(); renderRules(); };
+    // the river's default: the best of the sizing schemes (EV), the same size, every river size, or a scheme
+    db.default_river = db.default_river || {};
+    if (!(pos in db.default_river) && (db.default_rivers || {})[pos] === false) db.default_river[pos] = "all";
+    const r = $(`sp-defriv-${pos}`);
+    r.replaceChildren(new Option("River: best scheme from my list", "best"),
+      new Option(m.value === "best" ? "River: best single size" : "River: same as default", "same"),
+      new Option("River: all sizes", "all"));
+    const vals = ["best", "same", "all"];
+    for (const sc of schemesFor(pos)) {
+      const v = schemeValue(sc);
+      if (vals.includes(v)) continue;
+      vals.push(v);
+      r.appendChild(new Option("River: " + (sc.name || schemeName(v)), v));
+    }
+    const rc = !(pos in db.default_river) ? "best" : String(db.default_river[pos] || "same");
+    if (rc && !vals.includes(rc)) r.appendChild(new Option("River: " + schemeName(rc) + " (not a scheme)", rc));
+    r.value = rc;
+    r.onchange = () => { db.default_river[pos] = r.value; delete (db.default_rivers || {})[pos]; };
+  }
+  renderSchemes();
+}
+
+/* ----- river sizing schemes: named sets of the tree's river bet sizes; the river bet menus list them */
+
+const riverSizes = () => {
+  const out = [];
+  for (const pos of ["IP", "OOP"]) for (const v of posSizes("river", "bet", pos)) if (!out.includes(v)) out.push(v);
+  return out.sort((a, b) => (a === "a") - (b === "a") || parseFloat(a) - parseFloat(b));
+};
+const schemeValue = (sc) => (sc.sizes || []).join(",");
+/** The schemes a position may use (each scheme's IP / OOP boxes), with sizes. */
+const schemesFor = (pos) => (db.schemes || []).filter((sc) => schemeValue(sc) && sc[pos] !== false);
+function schemeName(v) {
+  const sc = (db.schemes || []).find((x) => schemeValue(x) === v);
+  return sc ? sc.name : String(v).split(",").map(sizeLabel).join(" + ");
+}
+
+function renderSchemes() {
+  db.schemes = db.schemes || [];
+  const box = $("sp-schemes");
+  box.replaceChildren();
+  const sizes = riverSizes();
+  db.schemes.forEach((sc, i) => {
+    const row = el("div", "sp-scheme");
+    const name = el("input", "sp-scheme-name");
+    name.value = sc.name || "";
+    name.placeholder = "Scheme name";
+    name.onchange = () => { sc.name = name.value.trim() || `Scheme ${i + 1}`; renderRules(); };
+    row.appendChild(name);
+    const chips = el("span", "sp-size-chips");
+    for (const v of sizes.concat((sc.sizes || []).filter((x) => !sizes.includes(x)))) {
+      const on = (sc.sizes || []).includes(v);
+      const c = el("button", "sp-szchip" + (on ? " on" : ""), sizeLabel(v) + (sizes.includes(v) ? "" : " (not in tree)"));
+      c.onclick = () => {
+        // a scheme's old value lives on in rules that use it: they follow the edit
+        const old = schemeValue(sc);
+        sc.sizes = on ? sc.sizes.filter((x) => x !== v) : [...(sc.sizes || []), v];
+        sc.sizes.sort((a, b) => (a === "a") - (b === "a") || parseFloat(a) - parseFloat(b));
+        retargetScheme(old, schemeValue(sc));
+        renderSchemes();
+        renderRules();
+      };
+      chips.appendChild(c);
+    }
+    row.appendChild(chips);
+    for (const pos of ["IP", "OOP"]) {  // which positions may use it (OOP may have river sizes IP doesn't)
+      const lab = el("label", "sp-rangebet");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = sc[pos] !== false;
+      cb.onchange = () => { sc[pos] = cb.checked; renderDefaultSizes(); renderRules(); };
+      lab.title = `${pos} may use this scheme`;
+      lab.append(cb, " " + pos);
+      row.appendChild(lab);
+    }
+    const del = el("button", "sp-x big", "×");
+    del.title = "Delete this scheme";
+    del.onclick = () => { db.schemes.splice(i, 1); renderSchemes(); renderRules(); };
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+  if (!sizes.length) box.appendChild(el("p", "hint", "Set the spot file to see the tree's river sizes."));
+}
+
+/** Rules that pointed at a scheme's old sizes follow it to the new ones. */
+function retargetScheme(oldV, newV) {
+  if (!oldV || oldV === newV) return;
+  for (const b of Object.values(db.size_rules || {})) {
+    for (const r of b.rules || []) if (r.size === oldV) r.size = newV;
+    if (b.default === oldV) b.default = newV;
+  }
+}
+
+function sizeBlock() {
+  db.size_rules = db.size_rules || {};
+  const k = scopePos + "|" + scopeLine;
+  return db.size_rules[k] || (db.size_rules[k] = { rules: [], default: "" });
+}
+
+/** "B33 flop" / "R75 turn" / "BJam river" / "Check": a size as the line notation docs write the context. */
+function sizeText(d, v) {
+  if (v === "x") return "Check (no bet)";
+  return (d.kind === "raise" ? "R" : "B") + (v === "a" ? "Jam" : v) + " " + d.street;
+}
+
+/** Every size the tree has for this line's street and kind (plus check for bets), keeping a saved size that
+ * isn't in the tree; `keep` adds a first entry that leaves the profile's sizes alone. */
+function lineSizeSelect(d, value, onChange, keep = "") {
+  if (d.street === "river" && d.kind === "bet") return riverSchemeSelect(value, onChange, keep);
+  const opts = posSizes(d.street, d.kind, scopePos).slice();
+  if (d.kind === "bet") opts.push("x");
+  const tree = opts.slice();
+  if (value && !opts.includes(String(value))) opts.push(String(value));
+  const wrap = el("span", "sp-size-pick");
+  const s = el("select", "sp-size");
+  if (keep) s.appendChild(new Option(keep, ""));
+  else if (!opts.length) s.appendChild(new Option("(no tree sizes: set the spot file)", ""));
+  // a saved size the current tree doesn't have (e.g. after switching spot files) is flagged, not dropped
+  for (const v of opts) s.appendChild(new Option(sizeText(d, v) + (tree.includes(v) ? "" : "  (not in this tree)"), v));
+  if (d.kind === "bet") s.appendChild(new Option("other size...", "__other"));
+  s.value = value ? String(value) : (keep ? "" : opts[0] || "");
+  if (!keep && !value && s.value) onChange(s.value, true);   // a new rule takes the first tree size
+  s.onchange = () => {
+    if (s.value !== "__other") { onChange(s.value); return; }
+    const v = (prompt("Bet size in % of pot (a = all-in)", "") || "").trim().toLowerCase();
+    if (v) onChange(v);
+    renderRules();
+  };
+  wrap.appendChild(s);
+  return wrap;
+}
+
+/** A river bet menu: Default bet size (the default row), All sizes (the tree's own), the sizing schemes by
+ * name, and Check. A rule saves a scheme as its sizes ("27,150"). */
+function riverSchemeSelect(value, onChange, keep) {
+  const wrap = el("span", "sp-size-pick");
+  const s = el("select", "sp-size");
+  if (keep) s.appendChild(new Option(keep, ""));
+  s.appendChild(new Option("All sizes", "all"));
+  const vals = ["all"];
+  for (const sc of schemesFor(scopePos)) {
+    const v = schemeValue(sc);
+    if (vals.includes(v)) continue;
+    vals.push(v);
+    s.appendChild(new Option(sc.name || schemeName(v), v));
+  }
+  s.appendChild(new Option("Check (no bet)", "x"));
+  vals.push("x");
+  if (value && !vals.includes(String(value))) s.appendChild(new Option(schemeName(String(value)) + "  (not a scheme)", String(value)));
+  s.value = value ? String(value) : (keep ? "" : (vals[1] || "all"));
+  if (!keep && !value) onChange(s.value, true);
+  s.onchange = () => onChange(s.value);
+  wrap.appendChild(s);
+  return wrap;
+}
+
+/** The "rangebet" box beside a bet size: on, the size is bet with the whole range (the check is taken away).
+ * `obj[key]` holds it; only bet lines have it, and it does nothing with Check / no fixed size. */
+function rangeBetBox(d, obj, key, size) {
+  const lab = el("label", "sp-rangebet");
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = !!obj[key];
+  const usable = d.kind === "bet" && size && size !== "x" && size !== "all";
+  cb.disabled = !usable;
+  cb.onchange = () => { if (cb.checked) obj[key] = true; else delete obj[key]; };
+  lab.title = usable ? "Bet this size with the whole range: no checking option" : "Pick a bet size first";
+  lab.append(cb, document.createTextNode(" rangebet"));
+  return lab;
+}
+
 function renderRules() {
   const ol = $("sp-rules");
   ol.replaceChildren();
-  db.textures.forEach((rule, i) => {
+  fillLineMenu();
+  const d = scopeLine ? lineDef(scopeLine) : null;
+  // turn and river lines (written out in full) test the new card; the flop and older line names test the flop
+  const byCard = !!(d && d.street !== "flop" && /^[XBCR]+(-[XBCR]+)+$/.test(d.line));
+  activeConds = byCard ? CARD_CONDS : CONDS;
+  $("sp-default-label").textContent = byCard ? `Or else (every other ${d.street} card)` : "Every other flop";
+  const notSolved = (!db.sides.includes(scopePos) ? ` ${scopePos} isn't ticked under Database > Sides, so these rules won't run until it is.` : "") +
+    ((db.method || {})[scopePos] === "best" && d && d.street !== "river"
+      ? ` ${scopePos} is set to "Find the best size", so its flop and turn rules aren't used (its river rules are).` : "");
+  $("sp-rules-hint").textContent = (d
+    ? (byCard
+      ? `${scopePos} · ${scopeLine}. Each rule set tests the ${d.street} card of every runout and gives the cards it matches one ${d.kind === "raise" ? "raise" : "bet"} size here. `
+      : `${scopePos} · ${scopeLine}. Each rule set gives the flops it matches one ${d.kind === "raise" ? "raise" : "bet"} size here. `)
+    : `${scopePos}: each rule set gives the flops it matches a whole-street profile. `) +
+    "The first rule set that matches a flop wins: drag one by its handle (⋮⋮) above another to give it priority. " +
+    "Conditions in one row must all hold (AND); separate rows are alternatives (OR)." + notSolved;
+  const block = d ? sizeBlock() : null;
+  const list = d ? block.rules : db.textures;
+  list.forEach((rule, i) => {
     const li = el("li", "sp-rule");
-    draggable(li, db.textures, i, renderRules);
+    draggable(li, list, i, renderRules);
     li.appendChild(el("span", "sp-handle", "⋮⋮"));
     li.appendChild(el("span", "sp-num", String(i + 1)));
     const body = el("div", "sp-rule-body");
@@ -188,29 +482,40 @@ function renderRules() {
     li.appendChild(body);
     li.appendChild(el("span", "sp-arrow", "→"));
     const picks = el("div", "sp-side-picks");
-    rule.profiles = rule.profiles || {};
-    for (const side of db.sides) {
+    if (d) {
+      const row = el("span", "sp-size-row");
+      row.appendChild(lineSizeSelect(d, rule.size, (v, auto) => { rule.size = v; if (!auto) renderRules(); }));
+      if (d.kind === "bet") row.appendChild(rangeBetBox(d, rule, "rangebet", rule.size));
+      picks.appendChild(row);
+    } else {
+      rule.profiles = rule.profiles || {};
       const lab = el("label", "sp-side");
-      lab.appendChild(el("span", "muted", side));
-      lab.appendChild(profileSelect(rule.profiles[side], true, (v) => {
-        if (v) rule.profiles[side] = v; else delete rule.profiles[side];
+      lab.appendChild(el("span", "muted", scopePos));
+      lab.appendChild(profileSelect(rule.profiles[scopePos], true, (v) => {
+        if (v) rule.profiles[scopePos] = v; else delete rule.profiles[scopePos];
       }));
       picks.appendChild(lab);
     }
     li.appendChild(picks);
     const del = el("button", "sp-x big", "×");
     del.title = "Delete this rule set";
-    del.onclick = () => { db.textures.splice(i, 1); renderRules(); };
+    del.onclick = () => { list.splice(i, 1); renderRules(); };
     li.appendChild(del);
     ol.appendChild(li);
   });
   const dp = $("sp-default-profiles");
   dp.replaceChildren();
-  db.default_profiles = db.default_profiles || {};
-  for (const side of db.sides) {
+  if (d) {
+    const row = el("span", "sp-size-row");
+    row.appendChild(lineSizeSelect(d, block.default, (v, auto) => { block.default = v; if (!auto) renderRules(); },
+      d.kind === "raise" ? "All raise sizes" : d.street === "river" ? "River default (menu below)" : "Default bet size"));
+    if (d.kind === "bet") row.appendChild(rangeBetBox(d, block, "default_rangebet", block.default));
+    dp.appendChild(row);
+  } else {
+    db.default_profiles = db.default_profiles || {};
     const lab = el("label", "sp-side");
-    lab.appendChild(el("span", "muted", side));
-    lab.appendChild(profileSelect(db.default_profiles[side] || "full", false, (v) => { db.default_profiles[side] = v; }));
+    lab.appendChild(el("span", "muted", scopePos));
+    lab.appendChild(profileSelect(db.default_profiles[scopePos] || "full", false, (v) => { db.default_profiles[scopePos] = v; }));
     dp.appendChild(lab);
   }
 }
@@ -244,6 +549,12 @@ function readDbForm() {
   db.sides = SIDES.filter((s) => $("sp-side-" + s).checked);
   db.full = $("sp-full").checked;
   db.out = $("sp-out").value.trim() || "results";
+  // this card sets sizes only (rules by line + the default bet size); saved profiles aren't picked here
+  db.default_profiles = { IP: "full", OOP: "full" };
+  db.textures = [];
+  for (const [k, b] of Object.entries(db.size_rules || {})) {   // drop lines nothing was set for
+    if (!(b.rules || []).length && !b.default) delete db.size_rules[k];
+  }
   const save = document.querySelector("input[name=sp-save]:checked").value;
   db.settings = Object.assign(db.settings || {}, {
     search_accuracy: Number($("sp-sacc").value) || 1.0,
@@ -261,7 +572,63 @@ async function saveDb() {
   await post("/api/simplify/database", { database: db });
   st.tree_sizes = (await get("/api/simplify/state")).tree_sizes;   // the spot file may have changed
   renderProfile();
+  renderRules();   // the rule and default size menus list the (new) tree's sizes
   toast("Saved");
+}
+
+/* ------------------------------------------------------------------ rule profiles */
+
+// what a rule profile holds: this card's whole setup, not the spot, flops or run settings
+const RULE_KEYS = ["size_rules", "default_size", "default_river", "method", "schemes"];
+
+function fillRuleProfiles(select = "") {
+  const s = $("sp-ruleprof");
+  const cur = select || s.value;
+  const list = st.rule_profiles || [];
+  s.replaceChildren(new Option(list.length ? "Choose a rule profile..." : "No rule profiles saved yet", ""));
+  for (const p of list) {
+    const n = Object.keys((p.rules || {}).size_rules || {}).length;
+    s.appendChild(new Option(`${p.name}  (${n} line${n === 1 ? "" : "s"})`, p.name));
+  }
+  s.value = list.some((p) => p.name === cur) ? cur : "";
+}
+
+async function saveRuleProfile() {
+  readDbForm();
+  const name = (prompt("Save this card's rules as a profile named:", $("sp-ruleprof").value || "") || "").trim();
+  if (!name) return;
+  if ((st.rule_profiles || []).some((p) => p.name === name) && !confirm(`Replace the saved profile "${name}"?`)) return;
+  const rules = {};
+  for (const k of RULE_KEYS) if (db[k] !== undefined) rules[k] = JSON.parse(JSON.stringify(db[k]));
+  await post("/api/simplify/rule_profile", { name, rules });
+  st.rule_profiles = (await get("/api/simplify/state")).rule_profiles;
+  fillRuleProfiles(name);
+  toast(`Saved rule profile "${name}"`);
+}
+
+async function loadRuleProfile() {
+  const name = $("sp-ruleprof").value;
+  const p = (st.rule_profiles || []).find((x) => x.name === name);
+  if (!p) { toast("Choose a rule profile first"); return; }
+  if (!confirm(`Replace this card's rules with "${name}"? (The current rules are replaced; save them as a profile first to keep them.)`)) return;
+  for (const k of RULE_KEYS) {
+    if (p.rules && p.rules[k] !== undefined) db[k] = JSON.parse(JSON.stringify(p.rules[k]));
+    else delete db[k];
+  }
+  await saveDb();
+  renderDefaultSizes();
+  // lines or sizes the current tree doesn't have stay saved and show "(not in this tree)" in their menus
+  toast(`Loaded rule profile "${name}"`);
+}
+
+async function deleteRuleProfile() {
+  const name = $("sp-ruleprof").value;
+  if (!name) { toast("Choose a rule profile first"); return; }
+  if (!confirm(`Delete the rule profile "${name}"?`)) return;
+  await post("/api/simplify/rule_profile_delete", { name });
+  st.rule_profiles = (await get("/api/simplify/state")).rule_profiles;
+  fillRuleProfiles();
+  toast(`Deleted "${name}" (kept in rule_profiles\\deleted)`);
 }
 
 /* ------------------------------------------------------------------ profile editor */
@@ -519,7 +886,8 @@ function renderTable() {
         `${tx.broadways ? `, ${tx.broadways} broadway` : ""}${tx.connected ? ", connected" : ""}`));
       for (const s of db.sides) {
         const n = r.profiles[s];
-        tr.appendChild(el("td", r.missing.includes(n) ? "err" : "", n === "full" ? "Full" : n));
+        const extra = ((r.sizes || {})[s] || []).join(", ");
+        tr.appendChild(el("td", r.missing.includes(n) ? "err" : "", (n === "full" ? "Full" : n) + (extra ? " + " + extra : "")));
       }
       tb.appendChild(tr);
     }
@@ -546,6 +914,7 @@ async function refresh(full = false) {
     fillSpotPicker().catch(() => {});
     renderRules();
     fillProfilePicker();
+    fillRuleProfiles();
   }
   renderRun();
 }
@@ -576,12 +945,28 @@ export function initSimplify() {
   $("sp-spot-pick").onchange = () => {
     const v = $("sp-spot-pick").value;
     if (!v) return;
-    $("sp-spot").value = v;
+    $("sp-spot").value = v;   // the path goes into the Spot file box; the menu goes back to its prompt
     $("sp-spot-pick").value = "";
-    spotChanged();
+    spotChanged().then(() => toast("Spot loaded: " + v.split(/[\\/]/).pop()));
   };
   $("sp-spot").onchange = () => spotChanged();
-  $("sp-add-rule").onclick = () => { db.textures.push({ when: {}, profiles: {} }); renderRules(); };
+  $("sp-ruleprof-save").onclick = () => saveRuleProfile().catch(fail);
+  $("sp-ruleprof-load").onclick = () => loadRuleProfile().catch(fail);
+  $("sp-ruleprof-delete").onclick = () => deleteRuleProfile().catch(fail);
+  $("sp-add-rule").onclick = () => {
+    if (scopeLine && lineDef(scopeLine)) sizeBlock().rules.push({ when: {}, size: "" });
+    else db.textures.push({ when: {}, profiles: {} });
+    renderRules();
+  };
+  $("sp-pos").onchange = () => { scopePos = $("sp-pos").value; renderRules(); };
+  $("sp-add-scheme").onclick = () => {
+    db.schemes = db.schemes || [];
+    const sz = riverSizes();
+    db.schemes.push({ name: `Scheme ${db.schemes.length + 1}`, sizes: sz.length >= 2 ? [sz[0], sz[sz.length - 1]] : sz.slice(0, 1) });
+    renderSchemes();
+    renderRules();
+  };
+  $("sp-line").onchange = () => { scopeLine = $("sp-line").value; renderRules(); };
   $("sp-save-db").onclick = () => saveDb().catch(fail);
   for (const s of SIDES) $("sp-side-" + s).onchange = () => { readDbForm(); renderRules(); };
   $("sp-plan").onclick = async () => {

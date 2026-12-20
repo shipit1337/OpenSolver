@@ -12,6 +12,8 @@ Endpoints (GET unless marked POST):
     /api/simplify/profile        POST    {profile: {...}, old_name?}  save (rename with old_name)
     /api/simplify/profile_delete POST    {name}
     /api/simplify/database       POST    {database: {...}}  save
+    /api/simplify/rule_profile   POST    {name, rules: {size_rules, default_size, ...}}  save a rule profile
+    /api/simplify/rule_profile_delete POST {name}  (moved to rule_profiles/deleted/)
     /api/simplify/plan           POST    {}  which profile each flop gets (no solving)
     /api/simplify/run            POST    {only?: "Ks7d2c,..."}  start the batch in the background
     /api/simplify/stop           POST    {}
@@ -34,7 +36,7 @@ import server as vsrv  # noqa: E402
 
 DEFAULT_DB = {
     "spot": "", "flops": "", "profiles_dir": "profiles", "sides": ["IP", "OOP"], "full": True,
-    "textures": [], "default_profiles": {"IP": "full", "OOP": "full"}, "out": "results",
+    "textures": [], "size_rules": {}, "default_size": {"IP": "", "OOP": ""}, "default_river": {"IP": "best", "OOP": "best"}, "method": {"IP": "protocol", "OOP": "protocol"}, "schemes": [], "default_profiles": {"IP": "full", "OOP": "full"}, "out": "results",
     "settings": {"search_accuracy": 1.0, "accuracy": 0.3, "threads": 0, "algorithm": "",
                  "info_freq": "auto", "after_build": [], "save": "no_rivers"},
 }
@@ -145,6 +147,59 @@ class SimplifyService:
         os.remove(f)
         return {"ok": True}
 
+    # ---- rule profiles: the Flop texture rules card's whole setup (line rules, default sizes, river default,
+    # method, sizing schemes), saved by name to load into another database (new ranges / spot) in one step
+    RULE_KEYS = ("size_rules", "default_size", "default_river", "method", "schemes")
+
+    @property
+    def rule_dir(self):
+        return os.path.join(self.ws, "rule_profiles")
+
+    def rule_profiles(self) -> list[dict]:
+        out = []
+        d = self.rule_dir
+        for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if fn.endswith(".json"):
+                try:
+                    with open(os.path.join(d, fn)) as fh:
+                        p = json.load(fh)
+                    p.setdefault("name", fn[:-5])
+                    out.append(p)
+                except (OSError, ValueError) as e:
+                    out.append({"name": fn[:-5], "_error": str(e), "rules": {}})
+        return out
+
+    def save_rule_profile(self, b):
+        name = str(b.get("name", "")).strip()
+        rules = b.get("rules")
+        if not name:
+            raise vsrv.SolverError("a rule profile needs a name")
+        if not isinstance(rules, dict):
+            raise vsrv.SolverError("rules must be an object")
+        rules = {k: rules[k] for k in self.RULE_KEYS if k in rules}
+        try:
+            sb.check_size_rules(rules)
+        except ValueError as e:
+            raise vsrv.SolverError(str(e))
+        os.makedirs(self.rule_dir, exist_ok=True)
+        path = os.path.join(self.rule_dir, _safe_name(name) + ".json")
+        with open(path + ".tmp", "w") as fh:
+            json.dump({"name": name, "rules": rules}, fh, indent=1)
+        os.replace(path + ".tmp", path)
+        return {"ok": True}
+
+    def delete_rule_profile(self, b):
+        name = str(b.get("name", ""))
+        for p in self.rule_profiles():
+            if p["name"] == name:
+                # kept, not destroyed: moved to rule_profiles/deleted/ so it can be put back
+                src = os.path.join(self.rule_dir, _safe_name(name) + ".json")
+                if os.path.exists(src):
+                    os.makedirs(os.path.join(self.rule_dir, "deleted"), exist_ok=True)
+                    os.replace(src, os.path.join(self.rule_dir, "deleted", os.path.basename(src)))
+                return {"ok": True}
+        raise vsrv.SolverError("no such rule profile")
+
     def _write_db(self, db):
         with open(self.db_path + ".tmp", "w") as fh:
             json.dump(db, fh, indent=1)
@@ -157,6 +212,7 @@ class SimplifyService:
         try:
             for rule in db.get("textures", []):
                 sb.texture_matches(rule.get("when", {}), sb.texture("AsKd2c"))
+            sb.check_size_rules(db)
         except ValueError as e:
             raise vsrv.SolverError(str(e))
         db["spot"] = _clean_path(db.get("spot"))
@@ -197,23 +253,32 @@ class SimplifyService:
         except ValueError as e:
             out["error"] = f"Couldn't read the tree in {path}: {e}"
             return out
+        def order(xs):
+            xs = list(dict.fromkeys(x for x in xs if x))
+            num = sorted((x for x in xs if x.replace(".", "", 1).isdigit()), key=float)
+            return num + [x for x in xs if x not in num]
+
         for i, street in enumerate(("flop", "turn", "river")):
             bets, raises = [], []
+            per = {}
             for player in (0, 1):
                 sc = cfg.street(i, player)
-                for spec in list(sc.bet) + list(sc.donk):
-                    bets.append("a" if spec.kind == "allin" else spec.text)
-                for spec in sc.raise_:
-                    raises.append("a" if spec.kind == "allin" else spec.text)
+                pb = ["a" if s.kind == "allin" else s.text for s in list(sc.bet) + list(sc.donk)]
+                pr = ["a" if s.kind == "allin" else s.text for s in sc.raise_]
                 if sc.add_allin or sc.cap_allin:
-                    bets.append("a")
-                    raises.append("a")
-
-            def order(xs):
-                xs = list(dict.fromkeys(x for x in xs if x))
-                num = sorted((x for x in xs if x.replace(".", "", 1).isdigit()), key=float)
-                return num + [x for x in xs if x not in num]
-            out[street] = {"bet": order(bets), "raise": order(raises)}
+                    pb.append("a")
+                    pr.append("a")
+                bets += pb
+                raises += pr
+                side = ("OOP", "IP")[player]
+                per[f"bet_{side}"], per[f"raise_{side}"] = order(pb), order(pr)
+            # both players' sizes, and each position's own (bet_IP, raise_OOP...)
+            out[street] = {"bet": order(bets), "raise": order(raises), **per}
+        try:  # every bet/raise line each position has in this tree, for the Line menu
+            out["lines"] = sb.tree_lines(cfg)
+        except Exception as e:  # noqa: BLE001 - the menus still work from the sizes alone
+            out["lines"] = None
+            out["lines_error"] = str(e)
         if not any(out[st]["bet"] for st in ("flop", "turn", "river")):
             out["error"] = f"No #Key#Value bet sizes (e.g. #FlopConfig.BetSize#33,75) in {path}"
         return out
@@ -273,7 +338,9 @@ class SimplifyService:
             tex = sb.texture(flop)
             rows.append({"flop": flop, "weight": w, "texture": {k: tex[k] for k in
                          ("suits", "paired", "high", "broadways", "connected")},
-                         "profiles": picks, "missing": [n for n in picks.values() if n not in names]})
+                         "profiles": picks, "missing": [n for n in picks.values() if n not in names],
+                         "sizes": {s: [p for p in (sb.apply_size_rules(db, flop, s, None) or {"name": "full + all sizes"})
+                                       ["name"].split(" + ", 1)[-1].split(", ")] for s in picks}})
         return {"flops": rows}
 
     # ---- running
@@ -321,7 +388,9 @@ class SimplifyService:
     def state(self):
         return {"workspace": self.ws, "profiles": self.profiles(), "database": self.database(),
                 "flop_files": self.flop_files(), "running": self.running(), "last_rc": self.last_rc,
-                "log": list(self.log)[-80:], "summary": self.summary(), "tree_sizes": self.tree_sizes()}
+                "log": list(self.log)[-80:], "summary": self.summary(), "tree_sizes": self.tree_sizes(),
+                "rule_profiles": self.rule_profiles(),
+                "line_defs": sb.line_defs_json()}
 
     # ---- HTTP
     def api(self, method, path, query, body):
@@ -332,7 +401,7 @@ class SimplifyService:
             raise vsrv.SolverError("POST required")
         b = vsrv.need_body(body) if body else {}
         ops = {"/profile": self.save_profile, "/profile_delete": self.delete_profile,
-               "/database": self.save_database, "/spots": self.spot_files, "/plan": self.plan, "/run": self.run, "/stop": self.stop}
+               "/database": self.save_database, "/rule_profile": self.save_rule_profile, "/rule_profile_delete": self.delete_rule_profile, "/spots": self.spot_files, "/plan": self.plan, "/run": self.run, "/stop": self.stop}
         if sub in ops:
             return 200, ops[sub](b)
         return 404, {"error": "unknown endpoint"}
