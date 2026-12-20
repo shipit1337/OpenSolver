@@ -51,6 +51,11 @@ def test_textures():
     check(B.texture("5h4d3c")["gutters"] == 3 and B.texture("As2d3c")["connected"], "wheel windows count")
     check(B.texture_matches({"high_min": "T", "not": {"paired": True}}, B.texture("Ks7d2c")), "high_min and not")
     check(not B.texture_matches({"low_max": "9"}, B.texture("Ks7d2c")), "low_max: a K is not low")
+    dry = {"high": "A", "suits": "rainbow", "paired": False, "broadways": 1, "connected": False, "low_gap_min": 4}
+    check(all(B.texture_matches(dry, B.texture(f)) for f in ("As9d3c", "As7d2c", "As8d3c")) and
+          not any(B.texture_matches(dry, B.texture(f)) for f in ("As6d4c", "As7d6c", "As8d7c")),
+          "low_gap_min 4: A93 / A72 / A83 in, A64 / A76 / A87 out")
+    check(B.texture_matches({"low_gap_max": 2}, B.texture("As6d4c")), "low_gap_max: A64 is 2 apart")
     either = [{"high": "K"}, {"high": "Q", "suits": "rainbow"}]
     check(B.texture_matches(either, B.texture("Ks7s2c")), "OR: K-high two-tone matches the K branch")
     check(B.texture_matches(either, B.texture("Qs7d2c")) and not B.texture_matches(either, B.texture("Qs7s2c")),

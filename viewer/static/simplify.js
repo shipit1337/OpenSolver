@@ -33,6 +33,8 @@ const CONDS = [
   { key: "low_max", label: "Low board", values: ["T", "9", "8", "7"].map((r) => [r, "all " + r + " or lower"]) },
   { key: "has", label: "Has card", values: RANKS.map((r) => [r, "a" + ("A8".includes(r) ? "n " : " ") + r]), multi: true },
   { key: "connected", label: "Connected", values: [[true, "Straight possible"], [false, "No straight"]] },
+  { key: "low_gap_min", label: "Low-card gap at least", values: [2, 3, 4, 5, 6, 7].map((n) => [n, n + "+ apart"]) },
+  { key: "low_gap_max", label: "Low-card gap at most", values: [1, 2, 3].map((n) => [n, n + " or less apart"]) },
   { key: "gutters", label: "Straights possible", values: [[0, "0"], [1, "1"], [2, "2"], [3, "3"]], multi: true },
 ];
 // Turn and river lines test the street's new card instead of the flop (tools/simplify.py CARD_CONDS).

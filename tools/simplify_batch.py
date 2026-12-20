@@ -54,6 +54,9 @@ Texture conditions (all optional; any value can be a list meaning "one of these"
     connected    true: three ranks within a five-card window (a straight possible with two cards);
                  false: not
     gutters      how many distinct straights two hole cards can make on the flop (0 for K72)
+    low_gap_min  the two cards under the top card are at least this many ranks apart (A93: 6, A64: 2):
+                 4 keeps dry boards like A93 / A72 / A83 and drops A64 / A76 / A87
+    low_gap_max  at most this many apart (A64, A87: 1-2)
     has          the flop holds a card of this rank (or one of these ranks), e.g. "A" or ["A", "K"]
     not          a condition object that must NOT hold
 
@@ -126,6 +129,7 @@ def texture(flop: str) -> dict:
         "broadways": sum(r >= RANKS.index("T") for r in ranks),
         "connected": straights > 0,
         "gutters": straights,
+        "low_gap": ranks[1] - ranks[2],  # the two cards under the top card: 9-3 = 6, 6-4 = 2
         "ranks": [RANKS[r] for r in ranks],
     }
 
@@ -152,6 +156,12 @@ def texture_matches(cond, tex: dict) -> bool:
                 return False
         elif k == "has":  # the flop holds at least one card of these ranks
             if not {str(x).upper() for x in _one_of(v)} & set(tex["ranks"]):
+                return False
+        elif k == "low_gap_min":
+            if tex["low_gap"] < int(v):
+                return False
+        elif k == "low_gap_max":
+            if tex["low_gap"] > int(v):
                 return False
         elif k == "broadways_min":
             if tex["broadways"] < int(v):
