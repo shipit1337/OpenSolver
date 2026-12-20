@@ -2,7 +2,7 @@ import { post } from "./api.js";
 import { el, parseCards, cardEl } from "./cards.js";
 import { feedbackCards } from "./drill_controls.js";
 
-const SOURCE_NAMES = { live: "On demand", saved: "Pre-run", current: "Current tree" };
+const SOURCE_NAMES = { live: "On demand", saved: "Pre-run", current: "Open tree", simplify: "Simplify results" };
 const sessionName = session => session.settings.spot || session.settings.batch || "Current tree";
 
 export function initSessions(container, { onResume, onOpen, onAnalyze }) {

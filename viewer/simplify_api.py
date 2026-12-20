@@ -14,6 +14,7 @@ Endpoints (GET unless marked POST):
     /api/simplify/database       POST    {database: {...}}  save
     /api/simplify/rule_profile   POST    {name, rules: {size_rules, default_size, ...}}  save a rule profile
     /api/simplify/rule_profile_delete POST {name}  (moved to rule_profiles/deleted/)
+    /api/simplify/results                how many saved trees the database run has per side (Drill's source)
     /api/simplify/plan           POST    {}  which profile each flop gets (no solving)
     /api/simplify/run            POST    {only?: "Ks7d2c,..."}  start the batch in the background
     /api/simplify/stop           POST    {}
@@ -385,6 +386,35 @@ class SimplifyService:
         with open(path, newline="") as fh:
             return list(csv.DictReader(fh))
 
+    def result_trees(self, side: str) -> list[dict]:
+        """Saved trees of the database run for one side ("IP", "OOP" or "full"), one per flop.
+        A side its rules left unsimplified has no tree of its own: that flop's full tree stands in."""
+        db = self.database()
+        out = os.path.join(self.ws, db.get("out", "results"))
+        weights = {}
+        try:
+            weights = {f: w for f, w in sb.parse_flops(db["flops"], self.ws)} if db.get("flops") else {}
+        except (OSError, ValueError):
+            pass
+        rows = []
+        if not os.path.isdir(out):
+            return rows
+        for flop in sorted(os.listdir(out)):
+            folder = os.path.join(out, flop)
+            if len(flop) != 6 or not os.path.isdir(folder):
+                continue
+            for tag in ([side, "full"] if side != "full" else ["full"]):
+                path = os.path.join(folder, f"{tag}.cfr")
+                if os.path.isfile(path):
+                    w = weights.get(flop)
+                    rows.append({"flop": flop, "path": path, "tree": tag, "weight": w if w and w > 0 else 1.0})
+                    break
+        return rows
+
+    def results(self, _b=None):
+        return {"out": os.path.join(self.ws, self.database().get("out", "results")),
+                "sides": {side: len(self.result_trees(side)) for side in ("IP", "OOP", "full")}}
+
     def state(self):
         return {"workspace": self.ws, "profiles": self.profiles(), "database": self.database(),
                 "flop_files": self.flop_files(), "running": self.running(), "last_rc": self.last_rc,
@@ -397,6 +427,8 @@ class SimplifyService:
         sub = path[len("/api/simplify"):]
         if sub == "/state":
             return 200, self.state()
+        if sub == "/results":
+            return 200, self.results()
         if method != "POST":
             raise vsrv.SolverError("POST required")
         b = vsrv.need_body(body) if body else {}

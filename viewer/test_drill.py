@@ -1011,6 +1011,38 @@ class DrillTest(unittest.TestCase):
         with open(job["out"], "rb") as f:
             self.assertEqual(f.read(), before)
 
+    def test_simplify_results_and_open_tree_sources_and_big_blind(self):
+        import simplify_api
+        ws = os.path.join(self.temp.name, "simplify-ws")
+        results = os.path.join(ws, "results")
+        for flop, tags in (("2c3d4h", ("full", "IP")), ("5s6s7s", ("full",))):
+            os.makedirs(os.path.join(results, flop))
+            for tag in tags:
+                self.solver.cmd(f'dump_tree "{os.path.join(results, flop, tag + ".cfr")}"')
+        os.makedirs(os.path.join(results, "notaflop"))
+        simplify = simplify_api.SimplifyService(ws, SOLVER)
+        # a side its rules left unsimplified uses that flop's full tree
+        self.assertEqual([(r["flop"], r["tree"]) for r in simplify.result_trees("IP")], [("2c3d4h", "IP"), ("5s6s7s", "full")])
+        self.assertEqual(simplify.results()["sides"], {"IP": 2, "OOP": 2, "full": 2})
+        self.assertEqual([r["tree"] for r in simplify.result_trees("full")], ["full", "full"])
+        self.service.simplify = simplify
+        try:
+            preview = self.request("preview", {"source": "simplify", "simplify_side": "IP", "node": "r:0"})
+            self.assertEqual(preview["node"], "r:0")
+            self.assertEqual(self.request("preview", {"source": "current", "node": "r:0"})["choices"], preview["choices"])
+            self.request("start", {"source": "simplify", "simplify_side": "bad"}, expected=400)
+            state = self.request("start", {"source": "simplify", "simplify_side": "IP", "seat": "IP", "big_blind": 4})
+            self.assertEqual((state["config"]["simplify_side"], state["config"]["big_blind"]), ("IP", 4))
+            state = self.post("next", self.ready())
+            self.assertEqual(state["hand"]["big_blind"], 4)
+            self.assertIn(self.service.used_solve["path"], [r["path"] for r in simplify.result_trees("IP")])
+            state = self.finish(state)
+            self.post("stop", state)
+            self.request("start", {"source": "current", "big_blind": 0}, expected=400)
+        finally:
+            self.service.simplify = None
+        self.request("start", {"source": "simplify", "simplify_side": "IP"}, expected=400)
+
     def test_saved_drill_locks_are_separate_and_villain_best_response_preserves_hero(self):
         setup, _ = vsrv.setup_from_body(TREE)
         job = self.queue.add_batch("lock-drill", setup, [(TREE["board"], 1)], 1, 50, None, "full", None)[0]

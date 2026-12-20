@@ -101,7 +101,7 @@ class Sessions:
     def list(self, offset, active=None, filters=None):
         filters = filters or {}
         query, source = filters.get('query', ''), filters.get('source', '')
-        if not isinstance(query, str) or len(query) > 200 or source not in ('', 'live', 'saved', 'current'):
+        if not isinstance(query, str) or len(query) > 200 or source not in ('', 'live', 'saved', 'current', 'simplify'):
             raise vsrv.SolverError('invalid session filter')
         clauses, params = ['hands>0'], []
         if query.strip():

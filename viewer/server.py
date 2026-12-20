@@ -2063,7 +2063,7 @@ def main(argv=None):
     set_simplify(simplify_api.SimplifyService(args.simplify, os.path.abspath(args.solver),
                                               args.flops_dir if args.flops_dir is not None else jobs_api.default_flops_dir()))
     import drill
-    set_drill(drill.DrillService(solver, os.path.abspath(args.solver), _jobs.q))
+    set_drill(drill.DrillService(solver, os.path.abspath(args.solver), _jobs.q, simplify=_simplify))
     import refine as vrefine
     set_refiner(vrefine.RefineManager(solver, Solver, os.path.abspath(args.solver)))
     import device_bench

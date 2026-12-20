@@ -99,7 +99,7 @@ export async function refreshNode() {
   host.textContent = "Loading…";
   try {
     const source = $("drill-source").value;
-    const settings = source === "live" ? await liveConfig() : { batch: $("drill-batch").value };
+    const settings = source === "live" ? await liveConfig() : { batch: $("drill-batch").value, simplify_side: $("drill-simplify_side").value };
     const result = await post("/api/drill/preview", { ...settings, source, node: $("drill-node").value });
     if (sequence !== previewSequence) return;
     host.replaceChildren();
@@ -113,7 +113,7 @@ export async function refreshNode() {
     const heading = el("strong", "node-position", `${result.street} · ${result.actor}`);
     const choices = el("div", "node-choices");
     for (const index of actionOrder(result.choices)) {
-      const action = result.choices[index], button = el("button", "btn small", action.label + (action.amount != null ? ` · ${bb(action.amount)}` : ""));
+      const action = result.choices[index], button = el("button", "btn small", action.label + (action.amount != null ? ` · ${bb(action.amount, Number($("drill-big_blind").value) || 100)}` : ""));
       button.type = "button";
       button.disabled = action.terminal;
       button.onclick = () => { $("drill-node").value = action.id; refreshNode(); };

@@ -1,6 +1,6 @@
 import { fail, get, post, prefs } from "./api.js";
 
-const fields = ["ahead", "accuracy", "seconds", "frequency_tolerance"];
+const fields = ["ahead", "accuracy", "seconds", "frequency_tolerance", "big_blind"];
 const input = (key) => document.getElementById("drill-" + key);
 
 export function drillSettings() {
