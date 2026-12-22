@@ -15,7 +15,27 @@
 
 #include "eval.hpp"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace pio {
+
+#ifdef _WIN32
+void* zero_pages_alloc(size_t bytes) {
+  return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+}
+
+void zero_pages_free(void* p) {
+  if (p) VirtualFree(p, 0, MEM_RELEASE);
+}
+#endif
 
 double IcmModel::value(int p, double stack) const {
   const auto& pts = points[p];

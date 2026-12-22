@@ -229,13 +229,21 @@ struct ShowdownBoard {
 // SRP) as the flop tree's (10.6 GB) fill: on a 16 GB Mac the footprint went to 14.6 GB and the system
 // compressed and swapped the new rows while the old ones were still counted. (glibc maps and unmaps
 // blocks this large itself.)
+#ifdef _WIN32
+// Windows: the tree-sized arrays come from VirtualAlloc, whose committed pages are demand-zero: a page
+// takes physical memory only when first touched, as calloc's do on Linux and macOS. Through the CRT's
+// calloc the whole block can be zeroed up front, so a loaded save (rivers missing until dealt) took the
+// whole tree's RAM at once (a 36 GB full tree in the viewer's Compare). game.cpp; no <windows.h> here.
+void* zero_pages_alloc(size_t bytes);
+void zero_pages_free(void* p);
+#endif
 template <class T>
 struct ZeroAlloc {
   using value_type = T;
   ZeroAlloc() = default;
   template <class U>
   ZeroAlloc(const ZeroAlloc<U>&) {}
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
   // as glibc's largest default threshold for mmap (32 MiB): only the tree-sized arrays
   static constexpr size_t kMapBytes = size_t(32) << 20;
 #endif
@@ -244,6 +252,13 @@ struct ZeroAlloc {
     if (n >= kMapBytes / sizeof(T)) {
       void* p = mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
       if (p == MAP_FAILED) throw std::bad_alloc();
+      return static_cast<T*>(p);
+    }
+#endif
+#ifdef _WIN32
+    if (n >= kMapBytes / sizeof(T)) {
+      void* p = zero_pages_alloc(n * sizeof(T));
+      if (!p) throw std::bad_alloc();
       return static_cast<T*>(p);
     }
 #endif
@@ -265,6 +280,12 @@ struct ZeroAlloc {
 #ifdef __APPLE__
     if (n >= kMapBytes / sizeof(T)) {
       munmap(p, n * sizeof(T));
+      return;
+    }
+#endif
+#ifdef _WIN32
+    if (n >= kMapBytes / sizeof(T)) {
+      zero_pages_free(p);
       return;
     }
 #endif
