@@ -596,6 +596,14 @@ def set_jobs(service):
     _jobs = service
 
 
+_simplify = None  # simplify_api.SimplifyService: protocol profiles, texture rules, flop database runs
+
+
+def set_simplify(service):
+    global _simplify
+    _simplify = service
+
+
 _bench = None  # device_bench.DeviceBenchmark (#569): CPU, GPU and both together on this machine, in a solver of its own
 
 
@@ -697,6 +705,10 @@ def _api(solver, lib, method, path, query, body):
             raise SolverError("plain-English locks not initialized")
         solver.lease()  # it reads the node like a browse click (a no-op unless solving)
         return _nl.api(sys.modules[__name__], solver, method, path, body)
+    if path.startswith("/api/simplify/"):
+        if _simplify is None:
+            raise SolverError("simplification not initialized")
+        return _simplify.api(method, path, query, body)
     if path.startswith("/api/jobs/"):
         if _jobs is None:
             raise SolverError("job queue not initialized")
@@ -2025,6 +2037,8 @@ def main(argv=None):
                     help="root for saved ranges and tree configs (#116)")
     ap.add_argument("--jobs", default=os.environ.get("WSOLVER_JOBS", os.path.join("~", ".wsolver", "jobs")),
                     help="solve queue directory, shared with tools/jobs.py (#196)")
+    ap.add_argument("--simplify", default=os.environ.get("WSOLVER_SIMPLIFY", os.path.join("~", ".wsolver", "simplify")),
+                    help="workspace of the Simplify view: profiles, database.json, results")
     ap.add_argument("--flops-dir", default=None,
                     help="folder of flop files for the Jobs view (default: a PioSOLVER install's "
                          "preflop_subsets, or $WSOLVER_FLOPS_DIR)")
@@ -2045,8 +2059,11 @@ def main(argv=None):
     import jobs_api
     set_jobs(jobs_api.JobsService(args.jobs, os.path.abspath(args.solver),
                                   args.flops_dir if args.flops_dir is not None else jobs_api.default_flops_dir()))
+    import simplify_api
+    set_simplify(simplify_api.SimplifyService(args.simplify, os.path.abspath(args.solver),
+                                              args.flops_dir if args.flops_dir is not None else jobs_api.default_flops_dir()))
     import drill
-    set_drill(drill.DrillService(solver, os.path.abspath(args.solver), _jobs.q))
+    set_drill(drill.DrillService(solver, os.path.abspath(args.solver), _jobs.q, simplify=_simplify))
     import refine as vrefine
     set_refiner(vrefine.RefineManager(solver, Solver, os.path.abspath(args.solver)))
     import device_bench

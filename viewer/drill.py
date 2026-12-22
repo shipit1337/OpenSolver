@@ -109,7 +109,7 @@ def weighted_frequencies(strategies, weights):
 
 class Hand:
     def __init__(self, solver, node_id, seat, mode, rng, count=1, previous_combo=None,
-                 frequency_tolerance=DEFAULT_FREQUENCY_TOLERANCE, answer_mode="frequencies"):
+                 frequency_tolerance=DEFAULT_FREQUENCY_TOLERANCE, answer_mode="frequencies", big_blind=100):
         self.solver, self.seat, self.mode, self.rng = solver, seat, mode, rng
         self.answer_mode = answer_mode
         self.reference = solver
@@ -118,7 +118,8 @@ class Hand:
         self.order = vsrv.hand_order(solver)
         self.node = self.read_node(node_id)
         root = self.read_node("r:0")
-        self.big_blind = max(root["pot"][:2]) if not root["board"] else 100
+        # a postflop tree doesn't record the blinds: chips per big blind come from the drill's settings
+        self.big_blind = max(root["pot"][:2]) if not root["board"] else big_blind
         self.effective_stack = float(solver.cmd("show_effective_stack").strip())
         if self.node["type"] == "END_NODE":
             raise vsrv.SolverError("the hand has ended at this node")
@@ -392,8 +393,9 @@ class Hand:
 
 
 class DrillService:
-    def __init__(self, main, solver_exe, queue=None, rng=None, sessions_path=None):
+    def __init__(self, main, solver_exe, queue=None, rng=None, sessions_path=None, simplify=None):
         self.main, self.solver_exe, self.saved_queue = main, solver_exe, queue
+        self.simplify = simplify  # simplify_api.SimplifyService: its flop database results are a drill source
         self.rng = rng or random.Random()
         self.sessions = Sessions(sessions_path or (os.path.join(queue.root, "drill-sessions.sqlite3") if queue else ":memory:"))
         self.lock = threading.RLock()
@@ -434,7 +436,7 @@ class DrillService:
                                   "config": self.config and {k: self.config[k] for k in (
                                       "source", "mode", "answer_mode", "feedback_timing", "seat", "node", "ahead", "format", "count",
                                       "boards", "selected_boards", "board_filters", "accuracy", "seconds", "frequency_tolerance",
-                                      "batch", "spot") if k in self.config},
+                                      "batch", "spot", "simplify_side", "big_blind") if k in self.config},
                                   "hand": self.hand.view() if self.hand else None, "number": self.number,
                                   "reviews": self.sessions.hand_reviews(self.session, self.number)
                                   if self.hand and self.hand.phase == "complete" and self.config["answer_mode"] == "play"
@@ -452,7 +454,7 @@ class DrillService:
         if self.config is not None:
             raise vsrv.SolverError("end the current drill first")
         source, mode, seat = body.get("source", "live"), body.get("mode", "hand"), body.get("seat", "alternate")
-        if source not in ("current", "saved", "live") or mode not in ("node", "hand") or seat not in (*PLAYERS, "alternate"):
+        if source not in ("current", "saved", "simplify", "live") or mode not in ("node", "hand") or seat not in (*PLAYERS, "alternate"):
             raise vsrv.SolverError("invalid drill settings")
         answer_mode = body.get("answer_mode", "frequencies")
         if answer_mode not in ("frequencies", "play"):
@@ -472,12 +474,15 @@ class DrillService:
             raise vsrv.SolverError("hands per node must be a whole number from 1 to 20")
         if answer_mode == "play":
             hand_format, count = "single", 1
+        big_blind = body.get("big_blind", 100)
+        if isinstance(big_blind, bool) or not isinstance(big_blind, (int, float)) or not math.isfinite(big_blind) or not 0 < big_blind <= 10**9:
+            raise vsrv.SolverError("chips per big blind must be a positive number")
         tolerance = body.get("frequency_tolerance", DEFAULT_FREQUENCY_TOLERANCE)
         if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or not math.isfinite(tolerance) or not 0 <= tolerance <= 100:
             raise vsrv.SolverError("frequency tolerance must be from 0 to 100")
         config = {"source": source, "mode": mode, "answer_mode": answer_mode, "feedback_timing": feedback_timing,
                   "seat": seat, "node": node, "ahead": ahead,
-                  "format": hand_format, "count": count, "frequency_tolerance": tolerance}
+                  "format": hand_format, "count": count, "frequency_tolerance": tolerance, "big_blind": big_blind}
         if source == "current":
             if resume and not os.path.isfile(body.get("path", "")):
                 raise vsrv.SolverError("this session's saved tree is unavailable")
@@ -493,6 +498,9 @@ class DrillService:
                                if j["status"] == "done" and os.path.isfile(j["out"])]
             if not config["saves"]:
                 raise vsrv.SolverError("this batch has no finished simulations")
+        elif source == "simplify":
+            config["simplify_side"] = str(body.get("simplify_side", "IP"))
+            config["saves"] = self.simplify_saves(config["simplify_side"])
         else:
             tree = live_tree(body)
             config["spot"] = str(body.get("spot", ""))
@@ -567,7 +575,7 @@ class DrillService:
         config = self.config
         if config["source"] == "current":
             return {"path": config["path"]}
-        if config["source"] == "saved":
+        if config["source"] in ("saved", "simplify"):
             saves = config["saves"]
             chosen = saves[pick([j["weight"] for j in saves], self.rng)]
             return {"path": chosen["out"]}
@@ -637,7 +645,8 @@ class DrillService:
         previous_combo = self.hand.hands[PLAYERS.index(seat)] if ready is None and self.hand and self.hand.seat == seat else None
         node = self.resolve_node(self.reader, self.config["node"])
         hand = Hand(self.reader, node, seat, self.config["mode"], self.rng,
-                    self.config["count"], previous_combo, self.config["frequency_tolerance"], self.config["answer_mode"])
+                    self.config["count"], previous_combo, self.config["frequency_tolerance"], self.config["answer_mode"],
+                    self.config.get("big_blind", 100))
         previous_solve = self.used_solve
         self.used_solve = solve
         self.hand = hand
@@ -779,36 +788,59 @@ class DrillService:
                 node += ":" + token
         return node
 
+    def simplify_saves(self, side):
+        """The Simplify database's saved trees for one side (IP, OOP or full), as drill simulations."""
+        if self.simplify is None:
+            raise vsrv.SolverError("the Simplify workspace is unavailable")
+        if side not in ("IP", "OOP", "full"):
+            raise vsrv.SolverError("invalid Simplify side")
+        saves = [{"out": r["path"], "weight": r["weight"], "board": r["flop"]} for r in self.simplify.result_trees(side)]
+        if not saves:
+            raise vsrv.SolverError("the Simplify results have no saved trees for this side yet")
+        return saves
+
     def preview(self, body):
-        if body.get("source", "live") == "live":
+        source = body.get("source", "live")
+        if source == "live":
             return node_preview(body)
-        saves = [j for j in self.saved_queue.jobs(str(body.get("batch", "")))
-                 if j["status"] == "done" and os.path.isfile(j["out"])] if self.saved_queue else []
+        if source == "current":
+            if not self.main.tree_present:
+                raise vsrv.SolverError("open a saved tree first")
+            with self.main.cmd_lock:
+                return self.preview_on(self.main, body)
+        if source == "simplify":
+            saves = self.simplify_saves(str(body.get("simplify_side", "IP")))
+        else:
+            saves = [j for j in self.saved_queue.jobs(str(body.get("batch", "")))
+                     if j["status"] == "done" and os.path.isfile(j["out"])] if self.saved_queue else []
         if not saves:
             raise vsrv.SolverError("this batch has no finished simulations")
         solver = vsrv.Solver(self.solver_exe)
         try:
             solver.cmd(f'load_tree "{vsrv.safe_path(saves[0]["out"])}"', timeout=3600)
-            stack = float(solver.cmd("show_effective_stack").strip())
-            node_id = vsrv.node_id_arg({"id": [str(body.get("node", "r:0"))]})
-            parts = node_id.split(":")
-            path = []
-            parent = None
-            for end in range(2, len(parts) + 1):
-                prefix = ":".join(parts[:end])
-                node = vsrv.parse_node_block(solver.cmd("show_node " + prefix))
-                label = action_info(parent, node, stack)["label"] if parent and parent["type"].endswith("_DEC") else "Start" if parent is None else "Next street"
-                path.append({"id": prefix, "label": label})
-                parent = node
-            children = vsrv.parse_children(solver.cmd("show_children " + node_id))
-            chance = node["type"] == "SPLIT_NODE"
-            choices = [{"id": node_id + ":?", "label": "Next street", "kind": "check", "terminal": False}] if chance else [
-                {**action_info(node, {**c, "id": node_id + ":" + c["id"].rsplit(":", 1)[-1]}, stack),
-                 "terminal": c["type"] == "END_NODE"} for c in children]
-            return {"node": node_id, "path": path, "choices": choices, "street": {0: "Preflop", 3: "Flop", 4: "Turn", 5: "River"}[len(cards(node["board"]))],
-                    "actor": node["type"].split("_")[0] if not chance else "", "decision": node["type"].endswith("_DEC")}
+            return self.preview_on(solver, body)
         finally:
             jobs.close_solver(solver)
+
+    def preview_on(self, solver, body):
+        stack = float(solver.cmd("show_effective_stack").strip())
+        node_id = vsrv.node_id_arg({"id": [str(body.get("node", "r:0"))]})
+        parts = node_id.split(":")
+        path = []
+        parent = None
+        for end in range(2, len(parts) + 1):
+            prefix = ":".join(parts[:end])
+            node = vsrv.parse_node_block(solver.cmd("show_node " + prefix))
+            label = action_info(parent, node, stack)["label"] if parent and parent["type"].endswith("_DEC") else "Start" if parent is None else "Next street"
+            path.append({"id": prefix, "label": label})
+            parent = node
+        children = vsrv.parse_children(solver.cmd("show_children " + node_id))
+        chance = node["type"] == "SPLIT_NODE"
+        choices = [{"id": node_id + ":?", "label": "Next street", "kind": "check", "terminal": False}] if chance else [
+            {**action_info(node, {**c, "id": node_id + ":" + c["id"].rsplit(":", 1)[-1]}, stack),
+             "terminal": c["type"] == "END_NODE"} for c in children]
+        return {"node": node_id, "path": path, "choices": choices, "street": {0: "Preflop", 3: "Flop", 4: "Turn", 5: "River"}[len(cards(node["board"]))],
+                "actor": node["type"].split("_")[0] if not chance else "", "decision": node["type"].endswith("_DEC")}
 
     def api(self, method, path, body):
         if path == "/api/drill/state" and method == "GET":
@@ -870,7 +902,7 @@ class DrillService:
                         self.loss_pct += sum(f["loss_pct"] for f in results)
                         review = self.hand.view()
                         review["analysis_simulation"] = digest(self.used_solve["path"])
-                        if self.config["source"] == "saved":
+                        if self.config["source"] in ("saved", "simplify"):
                             review["simulation"] = self.used_solve["path"]
                         self.sessions.record(self.session, self.number, review, self.session_stats())
                     self.revision += 1

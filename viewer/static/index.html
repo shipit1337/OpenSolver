@@ -20,6 +20,7 @@
     <button class="view-tab" data-view="study" role="tab">Browse</button>
     <button class="view-tab" data-view="drill" role="tab">Drill</button>
     <button class="view-tab" data-view="jobs" role="tab">Jobs</button>
+    <button class="view-tab" data-view="simplify" role="tab">Simplify</button>
     <button class="view-tab" data-view="settings" role="tab">Settings</button>
   </nav>
   <div class="topbar-spacer"></div>
@@ -151,7 +152,7 @@
         </div>
         <div class="drill-option">
           <label class="field"><span>Simulation</span><select id="drill-source">
-            <option value="live">Solve on demand</option><option value="saved">Saved batch</option>
+            <option value="live">Solve on demand</option><option value="current">Open tree</option><option value="saved">Saved batch</option><option value="simplify">Simplify results</option>
           </select></label>
           <div id="drill-live" class="sub-settings">
             <label class="field"><span>Spot</span><select id="drill-spot"><option value="">Current tree</option></select></label>
@@ -160,6 +161,15 @@
           </div>
           <div id="drill-batch-field" class="sub-settings hidden">
             <label class="field"><span>Batch</span><select id="drill-batch"></select></label>
+          </div>
+          <div id="drill-current-field" class="sub-settings hidden">
+            <p id="drill-current-note" class="muted">Drills the tree open in Browse.</p>
+          </div>
+          <div id="drill-simplify-field" class="sub-settings hidden">
+            <label class="field"><span>Trees</span><select id="drill-simplify_side">
+              <option value="IP">IP simplified</option><option value="OOP">OOP simplified</option><option value="full">Full solve</option>
+            </select></label>
+            <p id="drill-simplify-note" class="muted"></p>
           </div>
         </div>
         <div class="drill-option">
@@ -264,6 +274,8 @@
         <label class="field"><span>Target exploitability</span><div class="suffix"><input id="drill-accuracy" type="number" value="0.3" min="0.01" max="100" step="0.01" required><i>% pot</i></div></label>
         <label class="field"><span>Solve time limit</span><div class="suffix"><input id="drill-seconds" type="number" value="60" min="1" max="3600" step="1" required><i>seconds</i></div></label>
         <label class="field"><span>Frequency tolerance</span><div class="suffix"><input id="drill-frequency_tolerance" type="number" value="10" min="0" max="100" step="1" required><i>%</i></div></label>
+        <label class="field"><span>Big blind</span><div class="suffix"><input id="drill-big_blind" type="number" value="100" min="0.01" max="1000000000" step="any" required><i>chips</i></div></label>
+        <p class="muted bench-intro">Postflop trees don't record the blinds: the big blind sets how chips are shown in BB while drilling (a 175-chip pot is 17.5 BB at 10 chips).</p>
         <p class="muted bench-intro">Drill solves use Smart tree building on Medium, and the compute device above.</p>
       </div>
     </section>
@@ -501,6 +513,121 @@
           </div>
           <div class="btn-row"><button id="jb-add" class="btn primary">Queue batch</button></div>
           <div id="jb-info" class="build-info"></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<main id="view-simplify" class="view hidden">
+  <div class="build simplify">
+    <div class="build-main">
+      <section class="card">
+        <div class="card-head">
+          <h2>Flop texture rules</h2>
+          <div class="card-tools">
+            <button class="btn small" id="sp-add-rule">Add rule set</button>
+            <button class="btn small primary" id="sp-save-db">Save</button>
+          </div>
+        </div>
+        <div class="sp-ruleprof">
+          <span class="sp-ruleprof-label">Rule profile</span>
+          <select id="sp-ruleprof"></select>
+          <button class="btn small" id="sp-ruleprof-load" title="Replace this card's rules with the profile's and save">Load</button>
+          <button class="btn small" id="sp-ruleprof-save" title="Save this card's rules (lines, default sizes, river default, method, schemes) under a name">Save as profile…</button>
+          <button class="btn small" id="sp-ruleprof-delete" title="Delete the selected profile">Delete</button>
+        </div>
+        <div class="sp-scope">
+          <label class="field"><span>Position</span>
+            <select id="sp-pos"><option value="IP">IP</option><option value="OOP">OOP</option></select></label>
+          <label class="field sp-scope-line"><span>Line</span><select id="sp-line"></select></label>
+        </div>
+        <p class="hint" id="sp-rules-hint"></p>
+        <ol id="sp-rules" class="sp-rules"></ol>
+        <div class="sp-default">
+          <b id="sp-default-label">Every other flop</b>
+          <span id="sp-default-profiles" class="sp-side-picks"></span>
+        </div>
+        <div class="sp-default-sizes">
+          <div><b>Simplification method and default bet size</b>
+            <p class="hint"><b>Protocols</b>: your line rules above, and every bet no rule sets is simplified to the
+              default size (Full tree keeps the tree's sizes; raises no rule sets keep them all). <b>Find the best
+              size</b>: every flop and turn bet and raise gets the one tree size with the best EV (a search solve per
+              size); the flop and turn rules and the default size aren't used. The river menu works with both: by
+              default each river decision takes the best of that position's sizing schemes by EV.</p></div>
+          <div class="field"><span>IP</span><div class="sp-def-row">
+            <select id="sp-method-IP"><option value="protocol">Protocols</option><option value="best">Find the best size</option></select>
+            <select id="sp-defsize-IP"></select>
+            <select id="sp-defriv-IP" title="IP's river default"></select></div></div>
+          <div class="field"><span>OOP</span><div class="sp-def-row">
+            <select id="sp-method-OOP"><option value="protocol">Protocols</option><option value="best">Find the best size</option></select>
+            <select id="sp-defsize-OOP"></select>
+            <select id="sp-defriv-OOP" title="OOP's river default"></select></div></div>
+        </div>
+        <div class="sp-schemes-box">
+          <div class="sp-schemes-head"><b>River sizing schemes</b>
+            <button class="btn small" id="sp-add-scheme">Add scheme</button></div>
+          <p class="hint">Name a set of the tree's river sizes (click a size to add or remove it). The river bet
+            menus list your schemes: a line set to a scheme bets only those sizes (or checks) on the river. Tick IP / OOP for the positions that may use a scheme.</p>
+          <div id="sp-schemes"></div>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2>Run</h2>
+          <div class="card-tools">
+            <span id="sp-state" class="tag">idle</span>
+            <button class="btn small" id="sp-plan">Preview</button>
+            <input id="sp-only" class="sp-only" placeholder="only these flops (optional)" spellcheck="false">
+            <button class="btn small primary" id="sp-run">Run database</button>
+            <button class="btn small danger hidden" id="sp-stop">Stop</button>
+          </div>
+        </div>
+        <div class="jobs-table-wrap"><table class="jobs-table" id="sp-table"></table></div>
+        <pre id="sp-log" class="jobs-log"></pre>
+      </section>
+    </div>
+    <aside class="build-side">
+      <section class="card">
+        <div class="card-head"><h2>Database</h2></div>
+        <div class="solve-form">
+          <label class="field"><span>Spot file (ranges, pot, stacks, #Key#Value tree)</span><input id="sp-spot" spellcheck="false" placeholder="C:\...\spot_srp_nodonk.txt"></label>
+          <select id="sp-spot-pick" class="sp-spot-pick"><option value="">Spot files found on this PC...</option></select>
+          <label class="field"><span>Flops</span><select id="sp-flops"></select></label>
+          <div class="field"><span>Simplify</span>
+            <div class="radio-row">
+              <label><input type="checkbox" id="sp-side-IP" checked> IP</label>
+              <label><input type="checkbox" id="sp-side-OOP" checked> OOP</label>
+              <label><input type="checkbox" id="sp-full" checked> + full solve</label>
+            </div></div>
+          <label class="field"><span>Search accuracy</span><div class="suffix"><input id="sp-sacc" type="number" step="0.1" min="0.05"><i>% pot</i></div></label>
+          <label class="field"><span>Final accuracy</span><div class="suffix"><input id="sp-acc" type="number" step="0.05" min="0.01"><i>% pot</i></div></label>
+          <label class="field"><span>Threads (0 = all)</span><input id="sp-threads" type="number" min="0"></label>
+          <label class="field"><span>Algorithm</span><input id="sp-alg" placeholder="v4_hybrid" spellcheck="false"></label>
+          <label class="field"><span>After build (one command per line)</span><textarea id="sp-after" rows="2" spellcheck="false" placeholder="set_rake 0.05 40"></textarea></label>
+          <label class="field"><span>Results folder</span><input id="sp-out" spellcheck="false"></label>
+          <div class="field"><span>Save</span>
+            <div class="radio-row">
+              <label><input type="radio" name="sp-save" value="no_rivers" checked> No rivers</label>
+              <label><input type="radio" name="sp-save" value="full"> Full tree</label>
+              <label><input type="radio" name="sp-save" value=""> Don't save</label>
+            </div></div>
+          <p class="hint" id="sp-ws"></p>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2>Profiles</h2>
+          <div class="card-tools">
+            <select id="sp-prof-pick"></select>
+            <button class="btn small" id="sp-prof-new">New</button>
+            <button class="btn small" id="sp-prof-dup">Duplicate</button>
+          </div>
+        </div>
+        <div id="sp-prof-edit" class="sp-prof"></div>
+        <div class="btn-row">
+          <button class="btn primary" id="sp-prof-save">Save profile</button>
+          <button class="btn danger" id="sp-prof-del">Delete</button>
         </div>
       </section>
     </aside>

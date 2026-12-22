@@ -21,6 +21,8 @@ function fields() {
   $("drill-play-options").classList.toggle("hidden", $("drill-answer_mode").value !== "play");
   $("drill-batch-field").classList.toggle("hidden", $("drill-source").value !== "saved");
   $("drill-live").classList.toggle("hidden", $("drill-source").value !== "live");
+  $("drill-current-field").classList.toggle("hidden", $("drill-source").value !== "current");
+  $("drill-simplify-field").classList.toggle("hidden", $("drill-source").value !== "simplify");
   $("drill-node-field").classList.toggle("hidden", $("drill-mode").value !== "node");
   renderBoardOptions();
   refreshNode();
@@ -131,6 +133,7 @@ function render(s) {
       restoreSelection(s.config);
     }
     if (s.config.source === "saved") $("drill-batch").value = s.config.batch;
+    if (s.config.source === "simplify") $("drill-simplify_side").value = s.config.simplify_side;
     fields();
   }
   const hand = s.hand;
@@ -297,7 +300,7 @@ async function start() {
     const source = $("drill-source").value, count = answer_mode === "play" ? 1 : Number($("drill-count").value);
     const config = { ...drillSettings(), source, answer_mode, feedback_timing: $("drill-feedback_timing").value,
       mode: $("drill-mode").value, seat: $("drill-seat").value,
-      node: $("drill-node").value.trim(), batch: $("drill-batch").value,
+      node: $("drill-node").value.trim(), batch: $("drill-batch").value, simplify_side: $("drill-simplify_side").value,
       format: count > 1 ? "set" : "single", count };
     if (source === "live") Object.assign(config, await liveConfig());
     await command("start", config);
@@ -345,6 +348,11 @@ export function showDrill(show) {
     }
     if ([...$("drill-batch").options].some((o) => o.value === value)) $("drill-batch").value = value;
   }).catch((e) => { $("drill-error").textContent = e.message; });
+  get("/api/simplify/results").then((s) => {
+    const names = { IP: "IP simplified", OOP: "OOP simplified", full: "Full solve" };
+    for (const option of $("drill-simplify_side").options) option.textContent = `${names[option.value]} · ${s.sides[option.value]} flops`;
+    $("drill-simplify-note").textContent = `Deals a flop from the saved Simplify results (${s.out}). You play the simplified side; the other player keeps the full tree.`;
+  }).catch(() => { $("drill-simplify-note").textContent = "Simplify results are unavailable."; });
   get("/api/library/list?kind=config").then((s) => {
     const value = state?.config?.spot || $("drill-spot").value;
     const build = el("option", "", "Current tree");
@@ -399,6 +407,12 @@ export function initDrill({ opened } = {}) {
   $("drill-boards").onchange = () => { resetNode(); fields(); };
   $("drill-spot").onchange = resetNode;
   $("drill-batch").onchange = resetNode;
+  // the simplified side is the one to practise: seat follows the tree picked
+  $("drill-simplify_side").onchange = () => {
+    const side = $("drill-simplify_side").value;
+    if (side !== "full") $("drill-seat").value = side;
+    resetNode();
+  };
   $("drill-mode").onchange = fields;
   $("drill-answer_mode").onchange = fields;
   $("drill-start").onclick = start;

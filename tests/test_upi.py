@@ -743,6 +743,74 @@ def check_output_format(u):
     u.cmd("clear_incentives r:0")
 
 
+def check_simplify_commands(u):
+    """The bulk extensions tools/simplify.py uses: first_bet_nodes, node_evs, set_incentives_nodes, restart_discount."""
+    print("[simplify helpers: first_bet_nodes, node_evs, set_incentives_nodes, restart_discount]")
+    for c in ("free_tree", "set_board KhQs7d4c2s", "set_range OOP AA,KK,QQ,77,44,22,AK,AQ,KQ,QJs,JTs,T9s",
+              "set_range IP AA,KK,QQ,JJ,TT,AK,AQ,KQ,KJ,QJ,JT,T9s", "set_pot 0 0 100", "set_eff_stack 200",
+              "clear_lines", "add_line 75 200", "add_line 0 75 200", "add_line 0 50", "build_tree",
+              "set_accuracy 5", "go", "wait_for_solver"):
+        u.cmd(c)
+    oop = u.cmd("first_bet_nodes OOP 5").split("\n")
+    check(oop == ["r:0|Kh Qs 7d 4c 2s |0 0 100|75 0 "], f"first_bet_nodes OOP: the root, check and bet ({oop})")
+    ip = u.cmd("first_bet_nodes IP 5").split("\n")
+    check(len(ip) == 1 and ip[0].startswith("r:0:c|") and sorted(ip[0].split("|")[3].split()) == ["0", "50", "75"],
+          f"first_bet_nodes IP: the stab after the check, not the raise spot ({ip})")
+    pp = float(u.cmd("calc_ev_pp OOP r:0").split("\n")[0].split()[1])
+    ev = [float(x) for x in u.cmd("node_evs OOP r:0 r:0:c").split()]
+    check(len(ev) == 2 and abs(ev[0] - pp) < 1e-3, f"node_evs matches calc_ev_pp's EV line ({ev} vs {pp})")
+    rz = u.cmd("first_bet_nodes OOP 5 raises")
+    check(rz == "", f"first_bet_nodes raises: one raise size per node in this tree, nothing to choose ({rz!r})")
+    check(u.cmd("first_bet_nodes OOP 5 bogus").startswith("ERROR"), "first_bet_nodes: a bad third word is an error")
+    check(u.cmd("set_incentives_nodes r:0 2 1 2 r:0:c 3 0 -5 0") == "set_incentives_nodes ok!", "set_incentives_nodes")
+    check(u.cmd("show_incentives r:0") == "1.000000 2.000000 " and
+          u.cmd("show_incentives r:0:c").split() == ["0.000000", "-5.000000", "0.000000"],
+          "set_incentives_nodes sets each node's values")
+    check(u.cmd("set_incentives_nodes r:0 3 1 2").startswith("ERROR"), "set_incentives_nodes: wrong count is an error")
+    check(u.cmd("restart_discount") == "restart_discount ok!", "restart_discount")
+    u.cmd("go")
+    u.cmd("wait_for_solver")
+    u.cmd("clear_incentives")
+
+
+def check_prune_nodes(u):
+    """prune_nodes: the next build leaves the listed actions out, on that node's board only; saves keep the list."""
+    print("[prune_nodes / clear_prune / show_prune]")
+    for c in ("free_tree", "set_board KhQs7d4c", "set_range OOP AA,KK,QQ,77,44,22,AK,AQ,KQ,QJs,JTs,T9s",
+              "set_range IP AA,KK,QQ,JJ,TT,AK,AQ,KQ,KJ,QJ,JT,T9s", "set_pot 0 0 100", "set_eff_stack 200",
+              "clear_lines", "add_line 0 50", "add_line 0 75", "add_line 0 0 50", "add_line 0 0 75",
+              "add_line 0 0 0 50", "add_line 0 0 0 75", "build_tree"):
+        u.cmd(c)
+    kids = lambda n: re.findall(r"^(r:\S+)$", u.cmd(f"show_children {n}"), re.M)
+    check(u.cmd("prune_nodes r:0:c 3 1 0 1 r:0 9 1").startswith("ERROR") and u.cmd("show_prune").split()[1] == "0",
+          "prune_nodes: a bad entry is an error and lists nothing")
+    check(u.cmd("prune_nodes r:0:c:c:2s 3 0 0 0").startswith("ERROR"), "prune_nodes: a node keeps an action")
+    check(u.cmd("prune_nodes r:0:c 3 1 0 1 r:0:c:c:2s 3 0 1 1") == "prune_nodes ok!", "prune_nodes")
+    check(kids("r:0:c") == ["r:0:c:b75", "r:0:c:b50", "r:0:c:c"], "the current tree is unchanged until build_tree")
+    u.cmd("build_tree")
+    check(u.cmd("show_prune").split() == ["listed", "2", "pruned", "2"], "show_prune after the build")
+    check(kids("r:0:c") == ["r:0:c:b75", "r:0:c:c"], f"the turn node lost its 50 bet ({kids('r:0:c')})")
+    check(kids("r:0:c:c:2s") == ["r:0:c:c:2s:b50", "r:0:c:c:2s:c"] and len(kids("r:0:c:c:3s")) == 3,
+          "the river node is pruned on the 2s only")
+    u.cmd("set_accuracy 5")
+    u.cmd("go")
+    u.cmd("wait_for_solver")
+    path = os.path.join(tempfile.mkdtemp(), "pruned.cfr")
+    check(u.cmd(f"dump_tree {path} full") == "dump_tree ok!" and u.cmd(f"load_tree {path}") == "load_tree ok!",
+          "a pruned tree saves and loads")
+    check(kids("r:0:c") == ["r:0:c:b75", "r:0:c:c"] and len(kids("r:0:c:c:2s")) == 2, "the loaded tree is pruned too")
+    u.cmd("clear_prune")
+    u.cmd("build_tree")
+    check(len(kids("r:0:c")) == 3 and u.cmd("show_prune").split()[3] == "0", "clear_prune: the next build is whole")
+    # a river node is keyed by its turn card too: 2s-then-3s and 3s-then-2s are different nodes on the same cards
+    for c in ("free_tree", "set_board KhQs7d", "clear_lines", "add_line 0 0 0 0 0 50", "add_line 0 0 0 0 0 75", "build_tree",
+              "prune_nodes r:0:c:c:2s:c:c:3s:c 3 0 1 1", "build_tree"):
+        u.cmd(c)
+    check(len(kids("r:0:c:c:2s:c:c:3s:c")) == 2 and len(kids("r:0:c:c:3s:c:c:2s:c")) == 3,
+          "prune_nodes on a river node leaves the same cards in the other order alone")
+    u.cmd("clear_prune")
+
+
 def check_calc_ev_zero_reach(u):
     """calc_ev for an in-range hand that never reaches the node: its counterfactual EV, finite (#247)."""
     print("[calc_ev: in-range hands with zero reach]")
@@ -3692,6 +3760,8 @@ def main(exe, big=False):
         check_iso_symmetry(u)
         on_the_cpu(exe, check_threads_auto)
         check_output_format(u)
+        check_simplify_commands(u)
+        check_prune_nodes(u)
 
         check_force_line(u)
         check_scripts(u)

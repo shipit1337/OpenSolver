@@ -50,7 +50,7 @@ build/test_%: tests/test_%.cpp $(LIBOBJ)
 
 # Flop subsets for preflop trees (#486): the generator of flops/wsolver_<N>.txt. `make flop-subsets`
 # rewrites those files (about a minute of every core the first time; see tools/flop_subsets.cpp).
-FLOP_SIZES ?= 10 25 50 100 200
+FLOP_SIZES ?= 10 25 50 81 100 200
 build/flop_subsets: tools/flop_subsets.cpp tools/flop_subsets.hpp $(LIBOBJ)
 	$(CXX) $(CXXFLAGS) $< $(LIBOBJ) -o $@ $(LDLIBS)
 build/test_flop_subsets: tools/flop_subsets.hpp
@@ -66,6 +66,7 @@ test: solver build/test_eval build/test_range build/test_categories build/test_s
 	./build/test_parallel
 	./build/test_flop_subsets
 	python3 tests/test_tree_builder.py
+	python3 tests/test_simplify.py ./solver
 	python3 tests/test_packaging.py
 	python3 tests/test_jobs.py ./solver
 	python3 tests/test_bench.py ./solver
@@ -106,6 +107,7 @@ test-big: solver build/test_eval build/test_range build/test_categories build/te
 	./build/test_parallel
 	./build/test_flop_subsets
 	python3 tests/test_tree_builder.py
+	python3 tests/test_simplify.py ./solver
 	python3 tests/test_packaging.py
 	python3 tests/test_jobs.py ./solver
 	python3 tests/test_bench.py ./solver

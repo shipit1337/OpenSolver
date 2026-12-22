@@ -365,12 +365,26 @@ void write_config(Writer& w, const GameConfig& c, const PayoffModel& pm, const s
                         (sampling == AverageSampling::Bounded ? kConfigSampledAveraging : 0) |
                         (sampling == AverageSampling::AwaitingFirstGo ? kConfigAwaitingFirstGo : 0) |
                         (bfloat_regrets ? kConfigBfloatRegrets : 0) | (fp16_sums ? kConfigFp16Sums : 0);
-  if (stats || flags) {
+  if (stats || flags || !c.prune.empty()) {
     w.put(static_cast<uint8_t>(stats ? 1 : 0));
     if (stats)
       for (int i = 0; i < 5; ++i) w.put(stats[i]);
   }
-  if (flags) w.put(flags);
+  if (flags || !c.prune.empty()) w.put(flags);
+  // Optional trailing block: prune_nodes' list (the tree the rows belong to is built with it). Older
+  // readers stop at the flags and ignore it; with it they would build the unpruned tree, so they refuse
+  // the rows' size rather than misread them.
+  if (!c.prune.empty()) {
+    // the top bit marks keys with the turn byte (GameTree::prune_key_of); saves without it are mask-only
+    w.put(c.prune_base | (c.prune_mask_only ? 0u : 0x80000000u));
+    w.put(static_cast<uint32_t>(c.prune.size()));
+    for (const auto& [key, keep] : c.prune) {
+      w.put(key.first);
+      w.put(key.second);
+      w.put(static_cast<uint32_t>(keep.size()));
+      for (int32_t x : keep) w.put(x);
+    }
+  }
 }
 
 void read_config(Reader& r, GameConfig& c, PayoffModel& pm, std::vector<std::string>& info, long long& iters,
@@ -474,6 +488,22 @@ void read_config(Reader& r, GameConfig& c, PayoffModel& pm, std::vector<std::str
   else if (flags & kConfigAwaitingFirstGo) sampling = AverageSampling::AwaitingFirstGo;
   bfloat_regrets = (flags & kConfigBfloatRegrets) != 0;
   fp16_sums = (flags & kConfigFp16Sums) != 0;
+  c.prune.clear();
+  c.prune_mask_only = false;
+  if (r.p == r.end) return;
+  c.prune_base = r.get<uint32_t>();
+  c.prune_mask_only = !(c.prune_base & 0x80000000u);
+  c.prune_base &= 0x7fffffffu;
+  const uint32_t np = r.get<uint32_t>();
+  for (uint32_t i = 0; i < np; ++i) {
+    const int32_t id = r.get<int32_t>();
+    const uint64_t board = r.get<uint64_t>();
+    const uint32_t k = r.get<uint32_t>();
+    r.need(uint64_t(k) * sizeof(int32_t));
+    std::vector<int32_t> keep(k);
+    for (auto& x : keep) x = r.get<int32_t>();
+    c.prune[{id, board}] = std::move(keep);
+  }
 }
 
 struct LoadedConfig {

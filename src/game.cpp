@@ -15,7 +15,27 @@
 
 #include "eval.hpp"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace pio {
+
+#ifdef _WIN32
+void* zero_pages_alloc(size_t bytes) {
+  return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+}
+
+void zero_pages_free(void* p) {
+  if (p) VirtualFree(p, 0, MEM_RELEASE);
+}
+#endif
 
 double IcmModel::value(int p, double stack) const {
   const auto& pts = points[p];
@@ -487,6 +507,17 @@ struct Filler {
   }
 
   void fill(uint32_t idx, const ActionNode* an, std::vector<int>& board) {
+    if (!g.prune_at.empty() && an->kind == ANodeKind::Decision) {
+      // prune_nodes: this decision on this board keeps only some actions: its pruned copy stands in
+      auto it = g.prune_at.find({an->orig >= 0 ? an->orig : an->id,
+                                 GameTree::prune_key_of(board_mask(board),
+                                                        g.cfg.prune_mask_only || board.size() < 5
+                                                            ? uint8_t(0) : static_cast<uint8_t>(board[3] + 1))});
+      if (it != g.prune_at.end()) {
+        an = it->second;
+        ++g.pruned_nodes;
+      }
+    }
     GNode n{};
     n.kind = an->kind;
     n.player = an->player;
@@ -511,6 +542,7 @@ struct Filler {
       case ANodeKind::Decision: {
         n.aux = static_cast<uint32_t>(g.num_decisions++);
         g.dec_board.push_back(board_mask(board));
+        g.dec_turn.push_back(static_cast<uint8_t>(board.size() >= 5 ? board[3] + 1 : 0));
         n.num_children = static_cast<uint16_t>(an->children.size());
         g.round_key.push_back(static_cast<uint32_t>(g.node_floats));
         g.node_floats += an->children.size() * g.hands[an->player].size();
@@ -645,6 +677,78 @@ struct Filler {
 
 }  // namespace
 
+// A copy of `s` and its subtree for prune_nodes: `keep` (action totals) at its top, everything below as it is.
+// Every copied node remembers the action tree node it copies (orig), which is what cfg.prune is keyed on.
+static std::unique_ptr<ActionNode> prune_copy(const ActionNode& s, const std::vector<int32_t>* keep) {
+  auto d = std::make_unique<ActionNode>();
+  d->kind = s.kind;
+  d->blind_option = s.blind_option;
+  d->preflop_exit = s.preflop_exit;
+  d->player = s.player;
+  d->board_len = s.board_len;
+  d->allin = s.allin;
+  d->inv[0] = s.inv[0];
+  d->inv[1] = s.inv[1];
+  d->dead = s.dead;
+  d->street_start[0] = s.street_start[0];
+  d->street_start[1] = s.street_start[1];
+  d->line = s.line;
+  d->orig = s.orig >= 0 ? s.orig : s.id;
+  for (size_t i = 0; i < s.children.size(); ++i) {
+    if (keep && s.kind == ANodeKind::Decision &&
+        std::find(keep->begin(), keep->end(), s.actions[i].total) == keep->end())
+      continue;
+    if (s.kind == ANodeKind::Decision) d->actions.push_back(s.actions[i]);
+    d->children.push_back(prune_copy(*s.children[i], nullptr));
+  }
+  return d;
+}
+
+bool GameTree::build_prune_copies(std::string& err) {
+  prune_copies.clear();
+  prune_at.clear();
+  pruned_nodes = 0;
+  if (cfg.prune.empty()) return true;
+  if (cfg.prune_base != base_anodes) {
+    err = "the pruned nodes belong to another tree (clear_prune)";
+    return false;
+  }
+  std::map<std::pair<int32_t, std::vector<int32_t>>, const ActionNode*> made;  // one copy per node and kept set
+  for (const auto& [key, keep] : cfg.prune) {
+    if (key.first < 0 || static_cast<uint32_t>(key.first) >= base_anodes) {
+      err = "the pruned nodes belong to another tree (clear_prune)";
+      return false;
+    }
+    const ActionNode& s = *anodes[static_cast<size_t>(key.first)];
+    if (s.kind != ANodeKind::Decision) continue;
+    size_t kept = 0;
+    for (const Action& a : s.actions) kept += std::find(keep.begin(), keep.end(), a.total) != keep.end();
+    if (kept == s.actions.size()) continue;  // nothing to take out
+    if (!kept) {
+      err = "prune_nodes would leave a decision with no actions";
+      return false;
+    }
+    std::vector<int32_t> k = keep;
+    std::sort(k.begin(), k.end());
+    auto& slot = made[{key.first, k}];
+    if (!slot) {
+      prune_copies.push_back(prune_copy(s, &k));
+      // index the copy after everything else: GNode::anode reaches it like any other action node
+      std::vector<ActionNode*> stack{prune_copies.back().get()};
+      while (!stack.empty()) {
+        ActionNode* x = stack.back();
+        stack.pop_back();
+        x->id = static_cast<int32_t>(anodes.size());
+        anodes.push_back(x);
+        for (auto it = x->children.rbegin(); it != x->children.rend(); ++it) stack.push_back(it->get());
+      }
+      slot = prune_copies.back().get();
+    }
+    prune_at[key] = slot;
+  }
+  return true;
+}
+
 bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
   cfg = c;
   nodes.clear();
@@ -676,6 +780,7 @@ bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
   storage_compact = 0;
   compact_rows = false;
   dec_board.clear();
+  dec_turn.clear();
   incomplete = false;
 
   int bl = static_cast<int>(cfg.board.size());
@@ -801,6 +906,8 @@ bool GameTree::build(const GameConfig& c, std::string& err, bool allocate) {
     }
   }
   index_action_tree(aroot.get(), anodes);
+  base_anodes = static_cast<uint32_t>(anodes.size());
+  if (!build_prune_copies(err)) return false;
   fill_term_pay();
 
   bool iso = (bl == 3 && cfg.iso_flop) || (bl == 4 && cfg.iso_turn);
@@ -1044,7 +1151,7 @@ uint64_t GameTree::memory_bytes_for(bool compress, bool with_preds, bool compact
   // Predictive CFR's `preds` is never compressed and is allocated after the build, so the
   // pre-allocation check has to be told about it (#98).
   if (with_preds || !preds.empty()) b += storage_floats * sizeof(float);
-  b += nodes.size() * sizeof(GNode) + dec_board.size() * sizeof(uint64_t) + round_key.size() * sizeof(uint32_t);
+  b += nodes.size() * sizeof(GNode) + dec_board.size() * sizeof(uint64_t) + dec_turn.size() + round_key.size() * sizeof(uint32_t);
   b += chances.size() * (sizeof(ChanceInfo) + 64);
   for (auto& s : showdowns)
     b += (s.ent[0].size() + s.ent[1].size()) * sizeof(SdEntry) + (s.groups[0].size() + s.groups[1].size()) * 4 +

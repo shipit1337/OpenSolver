@@ -12,6 +12,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <map>
 #include <set>
 #include <vector>
 #ifdef __APPLE__
@@ -84,6 +85,13 @@ struct GameConfig {
   RiverSizing river_sizing = RiverSizing::Full;
   bool geometric_turns = false;    // with Smart rivers, one bet and one raise on the turn too (simplify_turns)
   std::set<std::vector<int32_t>> rare_lines;  // with Smart rivers, lines pruned for the flop solve (prune_rare)
+  // prune_nodes (extension): per decision of the action tree (its id) on one board (its card mask, with the
+  // turn card in the top byte when the river is out: GameTree::prune_key_of), the
+  // actions it keeps, by their totals; the build gives that node, on that board only, a copy of its action
+  // subtree without the others. prune_base is the action tree's node count the ids belong to.
+  std::map<std::pair<int32_t, uint64_t>, std::vector<int32_t>> prune;
+  uint32_t prune_base = 0;
+  bool prune_mask_only = false;  // a list saved before the turn byte (Dec 19 2026 builds): keys are the card mask alone
   bool preflop = false;            // preflop tree (board empty): lines are preflop lines
   std::vector<Schematic> schematics;
   std::vector<SubsetFlop> subset;  // used only when schematics are attached (full preflop tree)
@@ -221,13 +229,21 @@ struct ShowdownBoard {
 // SRP) as the flop tree's (10.6 GB) fill: on a 16 GB Mac the footprint went to 14.6 GB and the system
 // compressed and swapped the new rows while the old ones were still counted. (glibc maps and unmaps
 // blocks this large itself.)
+#ifdef _WIN32
+// Windows: the tree-sized arrays come from VirtualAlloc, whose committed pages are demand-zero: a page
+// takes physical memory only when first touched, as calloc's do on Linux and macOS. Through the CRT's
+// calloc the whole block can be zeroed up front, so a loaded save (rivers missing until dealt) took the
+// whole tree's RAM at once (a 36 GB full tree in the viewer's Compare). game.cpp; no <windows.h> here.
+void* zero_pages_alloc(size_t bytes);
+void zero_pages_free(void* p);
+#endif
 template <class T>
 struct ZeroAlloc {
   using value_type = T;
   ZeroAlloc() = default;
   template <class U>
   ZeroAlloc(const ZeroAlloc<U>&) {}
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
   // as glibc's largest default threshold for mmap (32 MiB): only the tree-sized arrays
   static constexpr size_t kMapBytes = size_t(32) << 20;
 #endif
@@ -236,6 +252,13 @@ struct ZeroAlloc {
     if (n >= kMapBytes / sizeof(T)) {
       void* p = mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
       if (p == MAP_FAILED) throw std::bad_alloc();
+      return static_cast<T*>(p);
+    }
+#endif
+#ifdef _WIN32
+    if (n >= kMapBytes / sizeof(T)) {
+      void* p = zero_pages_alloc(n * sizeof(T));
+      if (!p) throw std::bad_alloc();
       return static_cast<T*>(p);
     }
 #endif
@@ -257,6 +280,12 @@ struct ZeroAlloc {
 #ifdef __APPLE__
     if (n >= kMapBytes / sizeof(T)) {
       munmap(p, n * sizeof(T));
+      return;
+    }
+#endif
+#ifdef _WIN32
+    if (n >= kMapBytes / sizeof(T)) {
+      zero_pages_free(p);
       return;
     }
 #endif
@@ -309,6 +338,11 @@ class GameTree {
   GameConfig cfg;
   std::unique_ptr<ActionNode> aroot;
   std::vector<ActionNode*> anodes;
+  uint32_t base_anodes = 0;  // anodes of the action tree itself; pruned copies (cfg.prune) follow them
+  std::vector<std::unique_ptr<ActionNode>> prune_copies;
+  std::map<std::pair<int32_t, uint64_t>, const ActionNode*> prune_at;  // cfg.prune key -> its copy
+  uint64_t pruned_nodes = 0;  // decisions the build gave a pruned copy
+  bool build_prune_copies(std::string& err);
   std::vector<GNode> nodes;  // nodes[0] = root decision node (r:0)
   std::vector<ChanceInfo> chances;
   std::vector<ShowdownBoard> showdowns;
@@ -399,6 +433,10 @@ class GameTree {
   void decode_rows(const GNode& n, const Q* q, float s, float* out) const;
   // Per decision (GNode::aux): the board's cards at the node. Hands sharing one are never dealt there.
   std::vector<uint64_t> dec_board;
+  // Per decision: the turn card + 1 when the river is dealt too (0 otherwise). With dec_board it tells two river
+  // nodes on the same cards apart when the turn and river came in the other order (prune_key).
+  std::vector<uint8_t> dec_turn;
+  static uint64_t prune_key_of(uint64_t mask, uint8_t turn) { return mask | (uint64_t(turn) << 56); }
 
   size_t node_size(const GNode& n) const { return static_cast<size_t>(n.num_children) * hands[n.player].size(); }
   // Read access: returns the node's A*H values (direct pointer, or decoded into scratch).
